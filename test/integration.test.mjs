@@ -663,3 +663,33 @@ test('getApp negotiates before tools and launch omits user for the primary app o
       ? {package:PACKAGE} : {package:PACKAGE,user:10}])
   }
 })
+
+test('Web Deck can supply the window PNG through phone_observe without phone_screenshot', async () => {
+  const { createDispatcher } = await import('../lib/cua/operations.js')
+  const binding = { agent: {} }
+  const invoke = createDispatcher({
+    session: { async claim() { return {token:'test-turn'} } },
+    transport: {
+      async rpc() {
+        return { schemaVersion: 1, androidUseVersion: 1, tools: [
+          'phone_list_apps','phone_launch_app','phone_list_elements','phone_observe',
+          'phone_tap','phone_scroll','phone_type_text','phone_clear_text','phone_back',
+        ] }
+      },
+      async call(name, args, bound) {
+        if (name === 'phone_list_apps') return {content:{ok:true,apps:[{package:PACKAGE, user:APP_USER, label:'Probe'}]}}
+        const content = {ok:true, currentApp:PACKAGE}
+        if (name === 'phone_launch_app') return {content,androidUse:DISPLAY}
+        assert.equal(name, 'phone_observe')
+        assert.equal(bound.androidUse.displayInstance, DISPLAY.displayInstance)
+        const data = pngData(DISPLAY.bounds.width, DISPLAY.bounds.height)
+        return {content,androidUse:DISPLAY,images:[{data,mimeType:'image/png'}]}
+      },
+    },
+  })
+  const {appHandle} = await invoke(binding,{method:'getApp',params:{selector:'Probe'}})
+  await invoke(binding,{method:'launchApp',params:{appHandle}})
+  const shot=await invoke(binding,{method:'screenshot',params:{appHandle,windowId:WINDOW}})
+  assert.equal(shot.pixelWidth, DISPLAY.bounds.width)
+  assert.equal(shot.pixelHeight, DISPLAY.bounds.height)
+})

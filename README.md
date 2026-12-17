@@ -31,6 +31,8 @@
 
 每个交互回合首次使用设备时调用 `phone/capabilities` 协商 Deck 版本：必须声明 `androidUseVersion: 1` 且提供全部所需手机工具，否则直接拒绝，老版 Deck 不会收到启动、观察或输入请求。每轮操作使用 `tools/call` 返回的 `structuredContent.androidUse` 作为可信窗口元数据，并在下一次调用时通过 `_meta.androidUse` 携带预期目标和代次；设备端在执行前复核 `displayId > 0`、包名、用户、窗口与代次。
 
+当 Deck 只提供 `phone_observe` 时，截图从该方法读取并严格检查目标窗口的 PNG。专用 `phone_screenshot` 可用时优先使用。缺图、窗口变化或尺寸不符都拒绝返回，不能重试已下发的写操作。
+
 ## 支持的方法
 
 提供方只声明并实现以下 CUA 方法：
