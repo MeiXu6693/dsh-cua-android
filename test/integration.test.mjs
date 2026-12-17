@@ -626,6 +626,54 @@ test('disabled plugin and an occupied computer-use provider have no side effects
   assert.equal(effects, 0)
 })
 
+test('warns only when raw cua mode is explicitly forced', async () => {
+  const { installAndroidProvider } = await import('../lib/cua/provider.js')
+  async function install(cuaConfig) {
+    const warnings = []
+    let installedConfig
+    const services = {
+      computerUse: {},
+      tools: {},
+      systemPrompt: {},
+      agents: {},
+    }
+    const ctx = {
+      get(name) { return services[name] },
+      inject(_names, callback) { callback({}) },
+      effect() {},
+    }
+    const result = await installAndroidProvider(ctx, {
+      dispatch: async () => { throw new Error('not called') },
+      cuaConfig,
+      logger: { warn: (message) => warnings.push(message) },
+      hostModules: {
+        cua: {
+          CuaConfig(value) {
+            return value.agentPreset === undefined ? { ...value, agentPreset: 'ptc' } : value
+          },
+          installCua(_scope, config) {
+            installedConfig = config
+            return {}
+          },
+        },
+      },
+    })
+    return { result, warnings, installedConfig }
+  }
+
+  const raw = await install({ agentPreset: false })
+  assert.equal(raw.result.installed, true)
+  assert.equal(raw.installedConfig.agentPreset, false)
+  assert.equal(raw.warnings.length, 1)
+  assert.match(raw.warnings[0], /agentPreset=false/)
+  assert.match(raw.warnings[0], /cua_run_code/)
+
+  const standard = await install({})
+  assert.equal(standard.result.installed, true)
+  assert.equal(standard.installedConfig.agentPreset, 'ptc')
+  assert.deepEqual(standard.warnings, [])
+})
+
 test('getApp negotiates before tools and launch omits user for the primary app only', async () => {
   const { createDispatcher } = await import('../lib/cua/operations.js')
   const actions = []

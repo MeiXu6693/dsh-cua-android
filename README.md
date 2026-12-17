@@ -46,6 +46,18 @@
 - 每个 Agent 独立绑定会话和 NativeChannel；任何动作前先申请本回合手机租约，写动作不自动重试，动作结果需要重新观察确认。
 - `mcp__deck_phone__hand_to_user` 沿用同一会话绑定与租约。
 
+## 标准调用与排障
+
+标准预设使用宿主 CUA 的编程入口 `cua_run_code`，程序内的全局 `cua` 对象提供上表的方法。不要显式设置 `agentPreset: false`；只有需要模型直接调用原始 `cua` 工具时才使用它，而且原始调用的 `params` 必须由模型生成 JSON 对象（例如 `{"method":"getCapabilities","params":{}}`）。模型把 `params` 生成为字符串时，宿主会在调用 provider 之前拒绝该调用，这不是 Android 或应用拒绝。
+
+CUA 的 `workspace-write` 程序运行在宿主提供的 Linux 沙箱中。Appine 需要 guest 内可用的 `bwrap`（Alpine `bubblewrap`），探测遵循宿主 Linux 后端：先 Bubblewrap，再 Landlock。沙箱不可用时程序不会启动，错误为 `sandbox-unavailable`，不要改用无隔离 runner 或降低权限来绕过。
+
+排障时先确认宿主 CUA 版本支持当前 DSH，再检查：
+
+- 标准会话的实际工具表应包含 `cua_run_code`，不应直接暴露原始 `cua` 或底层 `phone_*`。
+- `bwrap` 探测需要 5 秒内成功；检查 guest 内 `command -v bwrap`、`bwrap --version` 和探测的退出码/耗时。
+- 原始模式会记录启动告警；API 或设备调用失败可能发生在 CUA 参数校验、应用授权、会话租约或 Android 执行层，需分别查看宿主错误码和设备能力响应。
+
 ## 测试
 
 插件测试从本包公开入口（`dsh-cua-android`）和 `node_modules` 中的真实宿主包加载：
