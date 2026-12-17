@@ -1,0 +1,424 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createSessionManager } from '../lib/session.js'
+
+const WEB_HOST = '0123456789abcdef0123456789abcdef'
+
+function eventBus() {
+  const listeners = new Map()
+  return {
+    listeners,
+    on(event, handler) {
+      if (!listeners.has(event)) listeners.set(event, new Set())
+      listeners.get(event).add(handler)
+      return () => listeners.get(event)?.delete(handler)
+    },
+    emit(event, ...args) {
+      for (const handler of [...(listeners.get(event) || [])]) handler(...args)
+    },
+  }
+}
+
+function agentFor(id, overrides = {}) {
+  const session = {
+    id,
+    header: { origin: 'user', cwd: '/work/project', ...overrides.header },
+  }
+  return { id, session, ...overrides.agent }
+}
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+function fakeTransport(handlers = {}) {
+  const calls = []
+  const cancels = []
+  return {
+    calls,
+    cancels,
+    async rpc(method, params, binding, signal) {
+      calls.push({ method, params, binding, signal })
+      if (typeof handlers.rpc === 'function') return handlers.rpc(method, params, binding, signal)
+      if (method === 'deck/claimTurn') return { isError: false }
+      if (method === 'deck/releaseTurn') return {}
+      return {}
+    },
+    async cancel(binding) {
+      cancels.push(binding)
+      if (typeof handlers.cancel === 'function') return handlers.cancel(binding)
+    },
+  }
+}
+
+function rejectsWith(promise, code) {
+  return assert.rejects(promise, error => {
+    assert.equal(error.code, code)
+    return true
+  })
+}
+
+async function tick(ms = 5) {
+  await new Promise(resolve => setTimeout(resolve, ms))
+}
+
+test('current requires trusted Agent context and isolates concurrent sessions', async () => {
+  const bus = eventBus()
+  const transport = fakeTransport()
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  assert.equal(manager.current(), undefined)
+
+  const a = agentFor('session-a')
+  const b = agentFor('session-b')
+  bus.emit('session/event', a.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  bus.emit('session/event', b.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+
+  const seen = []
+  const handler = bus.listeners.get('tools/execute').values().next().value
+  const runs = [
+    handler({ agent: a, name: 'cua' }, async () => {
+      await tick(10)
+      seen.push(['a', manager.current()?.sessionId])
+      const inner = handler({ agent: a, name: 'cua_run_code' }, () => manager.current()?.sessionId)
+      await inner
+    }),
+    handler({ agent: b, name: 'cua' }, async () => {
+      seen.push(['b', manager.current()?.sessionId])
+    }),
+  ]
+  await Promise.all(runs)
+  assert.deepEqual(seen.sort(), [['a', 'session-a'], ['b', 'session-b']])
+  assert.equal(manager.current(), undefined)
+
+  const sub = agentFor('session-sub', { header: { origin: 'subagent' } })
+  const fromSub = await handler({ agent: sub }, () => manager.current())
+  assert.equal(fromSub, undefined)
+  const bad = agentFor('bad id!')
+  const fromBad = await handler({ agent: bad }, () => manager.current())
+  assert.equal(fromBad, undefined)
+  await manager.dispose()
+})
+
+test('pre-cancel and non-interactive or subagent bindings make zero device calls', async () => {
+  const bus = eventBus()
+  const transport = fakeTransport()
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  const handler = bus.listeners.get('tools/execute').values().next().value
+  const agent = agentFor('session-a')
+  let binding
+  await handler({ agent }, () => { binding = manager.current() })
+
+  await rejectsWith(manager.claim(binding, AbortSignal.abort()), 'CANCELLED')
+  await rejectsWith(manager.claim(binding), 'NOT_INTERACTIVE')
+  assert.equal(transport.calls.length, 0)
+
+  bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'task' } } })
+  await rejectsWith(manager.claim(binding), 'NOT_INTERACTIVE')
+  assert.equal(transport.calls.length, 0)
+
+  const sub = agentFor('session-sub', { header: { origin: 'subagent' } })
+  await rejectsWith(manager.claim({
+    agent: sub, sessionId: 'session-sub', hostId: WEB_HOST, cwd: '/work/project', interactive: true,
+  }), 'FORBIDDEN_ORIGIN')
+  assert.equal(transport.calls.length, 0)
+  await manager.dispose()
+})
+
+test('same turn shares one claim; concurrent A and B are arbitrated and gated', async () => {
+  const bus = eventBus()
+  let claimed = false
+  const transport = fakeTransport({
+    async rpc(method, params) {
+      if (method === 'deck/claimTurn') {
+        if (params.token && !claimed) {
+          claimed = true
+          return { isError: false }
+        }
+        return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'phone_in_use_by_other_session' }) }] }
+      }
+      return {}
+    },
+  })
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  const handler = bus.listeners.get('tools/execute').values().next().value
+  const a = agentFor('session-a')
+  const b = agentFor('session-b')
+  for (const agent of [a, b]) {
+    bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  }
+  let bindingA
+  let bindingB
+  await handler({ agent: a }, () => { bindingA = manager.current() })
+  await handler({ agent: b }, () => { bindingB = manager.current() })
+
+  const [first, second] = await Promise.all([
+    manager.claim(bindingA),
+    manager.claim(bindingA),
+  ])
+  assert.equal(first.token, second.token)
+  assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 1)
+
+  // A second agent cannot share A's lease and receives the Android refusal.
+  await rejectsWith(manager.claim(bindingB), 'phone_in_use_by_other_session')
+  assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 2)
+  assert.equal(transport.calls.some(call => call.method === 'tools/call'), false)
+
+  await manager.release(bindingA)
+  const release = transport.calls.find(call => call.method === 'deck/releaseTurn')
+  assert.equal(release.params.token, first.token)
+  assert.equal(release.binding.agent, a)
+  await manager.dispose()
+})
+
+test('turn end cancels and waits for in-flight work before releasing with the exact token', async () => {
+  const bus = eventBus()
+  const cancelGate = deferred()
+  const trackedGate = deferred()
+  const order = []
+  const transport = fakeTransport({
+    async cancel() {
+      order.push('cancel-start')
+      await cancelGate.promise
+      order.push('cancel-end')
+    },
+  })
+  const logRpc = transport.rpc.bind(transport)
+  transport.rpc = (method, params, binding, signal) => {
+    if (method === 'deck/releaseTurn') order.push('releaseTurn')
+    return logRpc(method, params, binding, signal)
+  }
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  const handler = bus.listeners.get('tools/execute').values().next().value
+  const a = agentFor('session-a')
+  bus.emit('session/event', a.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  let binding
+  await handler({ agent: a }, () => { binding = manager.current() })
+  const claim = await manager.claim(binding)
+  const turnSignal = manager.signal(binding)
+  manager.track(binding, trackedGate.promise)
+
+  bus.emit('session/event', a.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  assert.equal(turnSignal.aborted, true)
+  assert.equal(manager.current() === undefined, true)
+  await tick(5)
+  assert.deepEqual(order, ['cancel-start'])
+  cancelGate.resolve()
+  await tick(5)
+  assert.deepEqual(order, ['cancel-start', 'cancel-end'])
+  trackedGate.resolve()
+  await tick(10)
+  assert.deepEqual(order, ['cancel-start', 'cancel-end', 'releaseTurn'])
+  const release = transport.calls.filter(call => call.method === 'deck/releaseTurn')
+  assert.equal(release.length, 1)
+  assert.equal(release[0].params.token, claim.token)
+  await rejectsWith(manager.claim(binding), 'NOT_INTERACTIVE')
+  await manager.dispose()
+})
+
+test('cross-turn claims get new tokens and stale releases cannot release a new turn', async () => {
+  const bus = eventBus()
+  const transport = fakeTransport()
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  const handler = bus.listeners.get('tools/execute').values().next().value
+  const a = agentFor('session-a')
+  bus.emit('session/event', a.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  let binding
+  await handler({ agent: a }, () => { binding = manager.current() })
+
+  const first = await manager.claim(binding)
+  bus.emit('session/event', a.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  await tick(10)
+  assert.equal(transport.calls.filter(call => call.method === 'deck/releaseTurn').length, 1)
+  assert.equal(transport.calls.find(call => call.method === 'deck/releaseTurn').params.token, first.token)
+
+  bus.emit('session/event', a.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  const second = await manager.claim(binding)
+  assert.notEqual(second.token, first.token)
+
+  await rejectsWith(manager.release({ ...binding, token: first.token }), 'TOKEN_MISMATCH')
+  assert.equal(transport.calls.filter(call => call.method === 'deck/releaseTurn').length, 1)
+  await manager.release({ ...binding, token: second.token })
+  const releases = transport.calls.filter(call => call.method === 'deck/releaseTurn')
+  assert.equal(releases.length, 2)
+  assert.equal(releases[1].params.token, second.token)
+  await manager.dispose()
+})
+
+test('claim refusal is shared for the rest of the turn and resets on the next turn', async () => {
+  const bus = eventBus()
+  let refuse = true
+  const transport = fakeTransport({
+    async rpc(method) {
+      if (method === 'deck/claimTurn') {
+        if (refuse) {
+          return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'phone_in_use_by_other_session' }) }] }
+        }
+        return { isError: false }
+      }
+      return {}
+    },
+  })
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  const handler = bus.listeners.get('tools/execute').values().next().value
+  const a = agentFor('session-a')
+  bus.emit('session/event', a.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  let binding
+  await handler({ agent: a }, () => { binding = manager.current() })
+
+  await rejectsWith(manager.claim(binding), 'phone_in_use_by_other_session')
+  await rejectsWith(manager.claim(binding), 'phone_in_use_by_other_session')
+  assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 1)
+
+  bus.emit('session/event', a.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  await tick(10)
+  refuse = false
+  bus.emit('session/event', a.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  const claimed = await manager.claim(binding)
+  assert.equal(typeof claimed.token, 'string')
+  await manager.dispose()
+})
+
+test('claim timeout fails without dispatch and dispose releases every active session', async () => {
+  const bus = eventBus()
+  const transport = fakeTransport({
+    async rpc(method, params, binding, signal) {
+      if (method === 'deck/claimTurn' && params.token && signal && !signal.aborted) {
+        const id = binding.sessionId
+        if (id === 'session-timeout') {
+          await new Promise(resolve => {
+            signal.addEventListener('abort', resolve, { once: true })
+          })
+          throw Object.assign(new Error('cancelled'), { code: 'CANCELLED' })
+        }
+        return { isError: false }
+      }
+      return {}
+    },
+  })
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST, claimTimeoutMs: 25 })
+  const handler = bus.listeners.get('tools/execute').values().next().value
+  const timeoutAgent = agentFor('session-timeout')
+  bus.emit('session/event', timeoutAgent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  let timeoutBinding
+  await handler({ agent: timeoutAgent }, () => { timeoutBinding = manager.current() })
+  await rejectsWith(manager.claim(timeoutBinding), 'CLAIM_TIMEOUT')
+
+  const a = agentFor('session-a')
+  const b = agentFor('session-b')
+  for (const agent of [a, b]) {
+    bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  }
+  let bindingA
+  let bindingB
+  await handler({ agent: a }, () => { bindingA = manager.current() })
+  await handler({ agent: b }, () => { bindingB = manager.current() })
+  await manager.claim(bindingA)
+  await manager.claim(bindingB)
+  await manager.dispose()
+  assert.equal(manager.current(), undefined)
+  const released = transport.calls.filter(call => call.method === 'deck/releaseTurn').map(call => call.binding.sessionId)
+  assert.deepEqual(released.sort(), ['session-a', 'session-b', 'session-timeout'])
+  await rejectsWith(manager.claim(bindingA), 'DISPOSED')
+})
+
+test('runtime-context after a user message preserves the current turn but cannot start one', async () => {
+  const bus = eventBus()
+  const manager = createSessionManager(bus, { transport: fakeTransport(), webHost: WEB_HOST })
+  try {
+    const agent = agentFor('context')
+    const binding = manager.bindingFor(agent)
+    const message = kind => bus.emit('session/event', agent.session,
+      { type: 'user/message', data: { source: { kind } } })
+    message('runtime-context')
+    await assert.rejects(manager.claim(binding), { code: 'NOT_INTERACTIVE' })
+    message('user')
+    message('runtime-context')
+    await manager.claim(binding)
+    bus.emit('session/event', agent.session, { type: 'turn/end' })
+    message('runtime-context')
+    await assert.rejects(manager.claim(binding), { code: 'NOT_INTERACTIVE' })
+  } finally {
+    await manager.dispose()
+  }
+})
+
+test('a queued turn waits for the previous turn release before a new claim', async () => {
+  const bus = eventBus()
+  const events = []
+  const barrier = deferred()
+  const transport = fakeTransport({
+    async rpc(method, params) {
+      events.push([method, params.token])
+      if (method === 'deck/releaseTurn') await barrier.promise
+      if (method === 'deck/claimTurn') return { isError: false }
+      return {}
+    },
+  })
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  const handler = bus.listeners.get('tools/execute').values().next().value
+  const agent = agentFor('session-fence')
+  bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  let binding
+  await handler({ agent }, () => { binding = manager.current() })
+  await manager.claim(binding)
+  bus.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  const next = manager.claim(binding)
+  await tick()
+  assert.deepEqual(events.map(event => event[0]), ['deck/claimTurn', 'deck/releaseTurn'])
+  barrier.resolve()
+  const claimed = await next
+  assert.deepEqual(events.map(event => event[0]), ['deck/claimTurn', 'deck/releaseTurn', 'deck/claimTurn'])
+  assert.equal(events[0][1], events[1][1])
+  assert.notEqual(events[0][1], events[2][1])
+  assert.equal(claimed.token, events[2][1])
+  await manager.dispose()
+})
+
+test('dispose drains a release already started by turn/end', async () => {
+  const bus = eventBus()
+  const barrier = deferred()
+  const transport = fakeTransport({
+    async rpc(method) {
+      if (method === 'deck/releaseTurn') await barrier.promise
+      if (method === 'deck/claimTurn') return { isError: false }
+      return {}
+    },
+  })
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  const handler = bus.listeners.get('tools/execute').values().next().value
+  const agent = agentFor('session-dispose')
+  bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  let binding
+  await handler({ agent }, () => { binding = manager.current() })
+  await manager.claim(binding)
+  bus.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  let done = false
+  const joining = manager.dispose().then(() => { done = true })
+  await tick()
+  assert.equal(done, false)
+  barrier.resolve()
+  await joining
+  assert.equal(done, true)
+})
+
+test('saved binding cannot re-enable a noninteractive turn', async () => {
+  const bus = eventBus()
+  const transport = fakeTransport()
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  const handler = bus.listeners.get('tools/execute').values().next().value
+  const agent = agentFor('session-replay')
+  bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  let binding
+  await handler({ agent }, () => { binding = manager.current() })
+  await manager.claim(binding)
+  bus.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  await tick(10)
+  bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'schedule' } } })
+  await rejectsWith(manager.claim({ ...binding, interactive: true }), 'NOT_INTERACTIVE')
+  assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 1)
+  await manager.dispose()
+})

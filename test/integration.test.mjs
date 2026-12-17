@@ -1,0 +1,665 @@
+import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
+import { createHash, createHmac } from 'node:crypto'
+import { createServer } from 'node:http'
+import { test } from 'node:test'
+import { deflateSync, crc32 } from 'node:zlib'
+import { apply, inject } from 'dsh-cua-android'
+
+const host = (specifier) => import(specifier)
+
+const WEB_HOST = '0123456789abcdef0123456789abcdef'
+const AUTH = 'test-only-deck-auth-secret'
+const PACKAGE = 'com.example.probe'
+const APP_USER = 2
+const WINDOW = 'win-1'
+const DISPLAY = {
+  package: PACKAGE,
+  user: APP_USER,
+  displayId: 3,
+  displayInstance: 'test-display-3',
+  generation: 5,
+  windowId: WINDOW,
+  displayWidth: 1000,
+  displayHeight: 2000,
+  bounds: { x: 100, y: 200, width: 600, height: 800 },
+}
+
+function pngData(width, height) {
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  const chunk = (type, data) => {
+    const typeBytes = Buffer.from(type, 'ascii')
+    const length = Buffer.alloc(4)
+    length.writeUInt32BE(data.length)
+    const checksum = Buffer.alloc(4)
+    checksum.writeUInt32BE(crc32(Buffer.concat([typeBytes, data])))
+    return Buffer.concat([length, typeBytes, data, checksum])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 0
+  const raw = Buffer.alloc((width + 1) * height)
+  return Buffer.concat([
+    signature,
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64')
+}
+
+function toolResult(content, options = {}) {
+  const result = {
+    isError: content.ok === false,
+    content: [{ type: 'text', text: JSON.stringify(content) }],
+  }
+  if (options.images) {
+    for (const image of options.images) {
+      result.content.push({ type: 'image', data: image.data, mimeType: image.mimeType })
+    }
+  }
+  if (options.androidUse !== undefined) {
+    result.structuredContent = { androidUse: options.androidUse }
+  }
+  return result
+}
+
+function metadata(device) {
+  return {
+    package: device.package,
+    user: device.user,
+    displayId: device.displayId,
+    displayInstance: device.displayInstance,
+    generation: device.generation,
+    windowId: device.windowId,
+    displayWidth: device.displayWidth,
+    displayHeight: device.displayHeight,
+    bounds: { ...device.bounds },
+  }
+}
+
+function expectedEquals(actual, expected) {
+  if (!actual || !expected) return false
+  return actual.package === expected.package &&
+    actual.user === expected.user &&
+    actual.displayId === expected.displayId &&
+    actual.displayInstance === expected.displayInstance &&
+    actual.generation === expected.generation &&
+    actual.windowId === expected.windowId &&
+    actual.displayWidth === expected.displayWidth &&
+    actual.displayHeight === expected.displayHeight &&
+    JSON.stringify(actual.bounds) === JSON.stringify(expected.bounds)
+}
+
+async function startFakeDeck() {
+  const device = {
+    ...DISPLAY,
+    bounds: { ...DISPLAY.bounds },
+    launched: false,
+    field: '',
+    snapshot: 0,
+    listed: 0,
+    launches: 0,
+    observations: 0,
+    screenshots: 0,
+    calls: [],
+    requests: [],
+    resolved: [],
+  }
+  const tools = [
+    'hand_to_user', 'phone_list_apps', 'phone_launch_app', 'phone_observe',
+    'phone_list_elements', 'phone_screenshot', 'phone_tap', 'phone_scroll',
+    'phone_type_text', 'phone_clear_text', 'phone_back',
+  ]
+  const server = createServer((req, res) => {
+    const chunks = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8')
+      if (req.method === 'POST' && req.headers.authorization !== AUTH) {
+        res.writeHead(401)
+        res.end()
+        return
+      }
+      const signature = createHmac('sha256', AUTH).update(raw).digest('hex')
+      if (req.headers['x-deck-signature'] !== signature) {
+        res.writeHead(401)
+        res.end()
+        return
+      }
+      if (req.headers['x-deck-session'] !== `${WEB_HOST}.session-a`) {
+        res.writeHead(401)
+        res.end()
+        return
+      }
+      const body = JSON.parse(raw)
+      device.requests.push(body)
+      if (body.method === 'notifications/cancelled') {
+        res.writeHead(202)
+        res.end()
+        return
+      }
+      const reply = (result) => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }))
+      }
+      const params = body.params || {}
+      const meta = params._meta || {}
+      if (body.method === 'phone/capabilities') {
+        reply({ schemaVersion: 1, androidUseVersion: 1, tools })
+        return
+      }
+      if (body.method === 'deck/claimTurn') {
+        device.claimed = true
+        reply({})
+        return
+      }
+      if (body.method === 'deck/releaseTurn') {
+        device.claimed = false
+        device.released = true
+        reply({})
+        return
+      }
+      if (body.method === 'tools/list') {
+        reply({ tools: [{ name: 'hand_to_user', description: 'handoff', inputSchema: { type: 'object' } }] })
+        return
+      }
+      if (body.method !== 'tools/call') {
+        res.writeHead(400)
+        res.end()
+        return
+      }
+      const name = params.name
+      const args = params.arguments || {}
+      device.calls.push({ name, args: { ...args }, expected: meta.androidUse })
+      if (meta.androidUse !== undefined && !expectedEquals(meta.androidUse, metadata(device))) {
+        reply(toolResult({ ok: false, error: 'android_use_mismatch' }))
+        return
+      }
+      const requireExpected = () => {
+        if (meta.androidUse === undefined) {
+          reply(toolResult({ ok: false, error: 'android_use_required' }))
+          return false
+        }
+        return true
+      }
+      switch (name) {
+        case 'phone_list_apps':
+          device.listed += 1
+          reply(toolResult({
+            ok: true,
+            apps: [
+              { package: PACKAGE, label: 'Probe', user: APP_USER },
+              { package: 'com.example.other', label: 'Other' },
+            ],
+          }))
+          return
+        case 'phone_launch_app': {
+          assert.equal(args.package, PACKAGE)
+          assert.equal(args.user, APP_USER)
+          device.launches += 1
+          device.launched = true
+          device.snapshot = 0
+          reply(toolResult({ ok: true, currentApp: PACKAGE, launched: true }, {
+            androidUse: metadata(device),
+          }))
+          return
+        }
+        case 'phone_list_elements':
+          if (!device.launched) {
+            reply(toolResult({ ok: false, error: 'no_app_open' }))
+            return
+          }
+          if (!requireExpected()) return
+          device.observations += 1
+          device.snapshot += 1
+          reply(toolResult({
+            ok: true,
+            currentApp: PACKAGE,
+            snapshotId: `snap-${device.snapshot}`,
+            screenChangedDuringRead: false,
+            viewport: { width: device.displayWidth, height: device.displayHeight },
+            truncated: false,
+            elements: [
+              { ref: 'r1', role: 'button', name: 'Mark probe', clickable: true },
+              { ref: 'r2', role: 'textbox', name: device.field || 'Input', text: device.field, editable: true, focused: false },
+            ],
+          }, { androidUse: metadata(device) }))
+          return
+        case 'phone_screenshot':
+          if (!device.launched) {
+            reply(toolResult({ ok: false, error: 'no_app_open' }))
+            return
+          }
+          if (!requireExpected()) return
+          device.screenshots += 1
+          reply(toolResult({
+            ok: true,
+            currentApp: PACKAGE,
+            width: device.bounds.width,
+            height: device.bounds.height,
+            screenshotId: device.screenshots,
+          }, {
+            images: [{ data: pngData(device.bounds.width, device.bounds.height), mimeType: 'image/png' }],
+            androidUse: metadata(device),
+          }))
+          return
+        case 'phone_tap':
+          if (!requireExpected()) return
+          if (args.ref !== undefined) {
+            assert.equal(args.snapshotId, `snap-${device.snapshot}`)
+          }
+          reply(toolResult({ ok: true, dispatched: true, currentApp: PACKAGE }, {
+            androidUse: metadata(device),
+          }))
+          return
+        case 'phone_scroll':
+          if (!requireExpected()) return
+          reply(toolResult({ ok: true, dispatched: true, currentApp: PACKAGE }, {
+            androidUse: metadata(device),
+          }))
+          return
+        case 'phone_type_text':
+          if (!requireExpected()) return
+          assert.equal(args.snapshotId, `snap-${device.snapshot}`)
+          device.field = args.text
+          reply(toolResult({ ok: true, typed: args.text.length, currentApp: PACKAGE }, {
+            androidUse: metadata(device),
+          }))
+          return
+        case 'phone_clear_text':
+          if (!requireExpected()) return
+          assert.equal(args.snapshotId, `snap-${device.snapshot}`)
+          device.field = ''
+          reply(toolResult({ ok: true, currentApp: PACKAGE }, {
+            androidUse: metadata(device),
+          }))
+          return
+        case 'phone_back':
+          if (!requireExpected()) return
+          reply(toolResult({ ok: true, dispatched: true, currentApp: PACKAGE }, {
+            androidUse: metadata(device),
+          }))
+          return
+        default:
+          reply(toolResult({ ok: false, error: 'unknown_tool' }))
+      }
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  return {
+    url: `http://127.0.0.1:${port}/mcp`,
+    device,
+    close: () => new Promise(resolve => server.close(resolve)),
+  }
+}
+
+async function createRealHost(config) {
+  const { Context } = await host('@deepseek-ai/cordis')
+  const SystemPrompt = (await host('@deepseek-ai/dsh-system-prompt')).default
+  const Tools = (await host('@deepseek-ai/dsh-tools')).default
+  const NativeReg = await host('@deepseek-ai/dsh-tool-registry-native')
+  const ComputerUse = (await host('@deepseek-ai/dsh-computer-use')).default
+  const UserQuestions = (await host('@deepseek-ai/dsh-user-questions')).default
+  const Attachment = await host('@deepseek-ai/dsh-attachment')
+  const Scope = await host('@deepseek-ai/dsh-scope')
+  const cuaHost = await host('@deepseek-ai/dsh-cua')
+
+  const ctx = new Context()
+  const projectionHandle = {
+    stateOf: () => undefined,
+    readerFor: () => () => undefined,
+    dispose: async () => {},
+  }
+  ctx.provide('sessionProjections', { register: async () => projectionHandle })
+  await ctx.plugin(SystemPrompt)
+  await ctx.plugin(Tools)
+  await ctx.plugin(NativeReg)
+  await ctx.plugin(ComputerUse)
+
+  class MemoryAttachments extends Attachment.AttachmentStore {
+    constructor(owner) {
+      super(owner, 'attachments')
+      this.imageLimits = {
+        maxImageBytes: 16 * 1024 * 1024,
+        maxImagesPerMessage: 8,
+        maxMessageImageBytes: 32 * 1024 * 1024,
+        maxImagePixels: 16_000_000,
+        maxImageDimension: 8192,
+        mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+      }
+      this.images = new Map()
+    }
+    async validateImage(input) {
+      if (input.mediaType !== 'image/png' || input.data.length < 33 ||
+          input.data[0] !== 137 || input.data[1] !== 80) {
+        throw new Attachment.AttachmentError('Invalid PNG fixture', 'INVALID_IMAGE')
+      }
+    }
+    async saveImage(input) {
+      const view = Buffer.from(input.data)
+      const width = view.readUInt32BE(16)
+      const height = view.readUInt32BE(20)
+      const id = `sha256:${createHash('sha256').update(view).digest('hex')}`
+      const ref = {
+        attachmentId: id,
+        mediaType: input.mediaType,
+        bytes: view.byteLength,
+        width,
+        height,
+      }
+      this.images.set(id, { ref, data: view })
+      return ref
+    }
+    async readImage(ref) {
+      const stored = this.images.get(ref.attachmentId)
+      if (!stored) throw new Attachment.AttachmentError('Missing image', 'ATTACHMENT_NOT_FOUND')
+      return stored
+    }
+    async readImageRequest(ref, target, signal) {
+      signal?.throwIfAborted()
+      const stored = await this.readImage(ref)
+      return {
+        variantId: `variant:${ref.attachmentId}`,
+        attachment: ref,
+        data: stored.data,
+        mediaType: ref.mediaType,
+        bytes: ref.bytes,
+        width: ref.width,
+        height: ref.height,
+        depth: 'uchar',
+        space: 'srgb',
+        hasAlpha: true,
+      }
+    }
+  }
+  await ctx.plugin({ name: 'memory-attachments', apply(owner) { new MemoryAttachments(owner) } })
+
+  const agent = {
+    id: 'session-a',
+    options: { provider: 'fixture', model: 'fixture' },
+    session: {
+      id: 'session-a',
+      header: { origin: 'user', cwd: '/tmp/android-use-isolated' },
+      requestHeader: () => undefined,
+    },
+  }
+  agent.ctx = Scope.createScope(ctx, agent).ctx
+  const agents = {
+    get: id => id === agent.id ? agent : undefined,
+    list: () => [agent],
+    turnBoundaryOf: () => ({ openTurnStartSeq: 1, lastTurn: 1 }),
+  }
+  ctx.provide('agents', agents)
+  await ctx.plugin(UserQuestions)
+  const approvals = []
+  ctx.on('user-questions/request', async request => {
+    approvals.push(request)
+    const question = request.questions[0]
+    const approve = question.options?.find(option => option.label === 'Allow for this session')?.label
+      ?? question.options?.[0]?.label
+    return { answers: [{ id: question.id, selected: [approve] }] }
+  })
+  const previousBinding = process.env.DECK_WEB_PHONE_BINDING
+  process.env.DECK_WEB_PHONE_BINDING = '1'
+  try {
+    await ctx.plugin({ name: 'dsh-cua-android', inject, apply }, {
+      ...config,
+      hostModules: { cua: cuaHost },
+      cua: {
+        agentPreset: false,
+        offerSkill: false,
+        allowedApps: [],
+        screenshotTarget: { longEdge: 2048, maxBytes: 4 * 1024 * 1024 },
+        timeoutMs: 5000,
+        connectTimeoutMs: 1000,
+        graceMs: 1000,
+        maxElements: 200,
+        maxDepth: 20,
+      },
+    })
+  } finally {
+    if (previousBinding === undefined) delete process.env.DECK_WEB_PHONE_BINDING
+    else process.env.DECK_WEB_PHONE_BINDING = previousBinding
+  }
+  assert.equal(ctx.get('computerUse').providerName, 'dsh-cua')
+  return { ctx, agent, approvals, MemoryAttachments }
+}
+
+test('real upstream installCua provider runs approval, screenshot and input over the plugin transport', async () => {
+  const deck = await startFakeDeck()
+  let hostHandle
+  try {
+    hostHandle = await createRealHost({
+      url: deck.url,
+      authorization: AUTH,
+      webHost: WEB_HOST,
+    })
+    const { ctx, agent, approvals } = hostHandle
+    assert.equal(ctx.get('computerUse').providerName, 'dsh-cua')
+    assert.ok(ctx.tools.getAll(agent).some(tool => tool.name === 'cua'))
+    ctx.emit('session/event', agent.session, {
+      type: 'user/message', data: { source: { kind: 'user' } },
+    })
+
+    let sequence = 0
+    const callCua = async (method, params = {}) => {
+      const batch = await ctx.tools.execute({
+        calls: [{
+          type: 'tool-call',
+          id: `call-${++sequence}`,
+          name: 'cua',
+          arguments: JSON.stringify({ method, params }),
+        }],
+        signal: new AbortController().signal,
+        agent,
+      })
+      const outcome = batch.results[0]
+      assert.ok(outcome, 'tool call returned a result')
+      return outcome
+    }
+    const valueOf = (outcome) => {
+      assert.equal(outcome.result.isError, false, JSON.stringify(outcome.result.error || outcome.result.value))
+      return outcome.result.value
+    }
+
+    const caps = valueOf(await callCua('getCapabilities'))
+    assert.equal(caps.platform, 'android')
+    assert.equal(caps.systemInput, false)
+    assert.equal(caps.coordinateSpace, 'screenshot-pixels')
+    assert.ok(caps.methods.includes('getApp'))
+    assert.ok(caps.methods.includes('pressKey'))
+    assert.ok(!caps.methods.includes('typeText'))
+    assert.ok(!caps.methods.includes('drag'))
+
+    const apps = valueOf(await callCua('listApps'))
+    assert.equal(apps.length, 2)
+    const probe = apps.find(app => app.id === `android:${APP_USER}:${PACKAGE}`)
+    assert.ok(probe)
+    const found = valueOf(await callCua('findApps', { query: 'probe' }))
+    assert.equal(found.length, 1)
+    assert.equal(found[0].id, probe.id)
+
+    const appResult = valueOf(await callCua('getApp', { selector: probe.id }))
+    assert.match(appResult.appHandle, /^android-app-/)
+    assert.equal(appResult.name, 'Probe')
+    assert.equal(appResult.running, true)
+    assert.equal(approvals.length, 1)
+    assert.match(approvals[0].questions[0].question, /Probe/)
+    assert.equal(deck.device.launches, 1)
+    const appHandle = appResult.appHandle
+
+    const windows = valueOf(await callCua('listWindows', { appHandle }))
+    assert.equal(windows.length, 1)
+    assert.equal(windows[0].windowId, WINDOW)
+    assert.deepEqual(windows[0].bounds, DISPLAY.bounds)
+
+    const state1 = valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
+    assert.equal(state1.appHandle, appHandle)
+    assert.equal(state1.windowId, WINDOW)
+    assert.match(state1.snapshotId, /^snap-\d+$/)
+    assert.match(state1.tree, /Mark probe/)
+    assert.equal(state1.windows[0].bounds.width, 600)
+
+    const shotOutcome = await callCua('screenshot', { appHandle, windowId: WINDOW })
+    const shot = valueOf(shotOutcome)
+    assert.equal(shot.windowId, WINDOW)
+    assert.equal(shot.pixelWidth, 600)
+    assert.equal(shot.pixelHeight, 800)
+    assert.equal(shot.coordinateSpace, 'screenshot-pixels')
+    const imageBlock = shotOutcome.result.content.find(block => block.type === 'image')
+    assert.ok(imageBlock, 'screenshot is delivered as an image attachment')
+    assert.equal(imageBlock.attachment.width, 600)
+    assert.equal(imageBlock.attachment.height, 800)
+
+    const scrolled = valueOf(await callCua('scroll', {
+      appHandle, windowId: WINDOW, x: 300, y: 400, deltaLinesX: 0, deltaLinesY: -2,
+    }))
+    assert.deepEqual(scrolled, { dispatched: true })
+    const scrollCall = deck.device.calls.find(call => call.name === 'phone_scroll')
+    assert.deepEqual(scrollCall.args, { direction: 'down', amount: 2, x: 400, y: 300 })
+
+    const state2 = valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
+    assert.notEqual(state2.snapshotId, state1.snapshotId)
+    const clicked = valueOf(await callCua('click', {
+      appHandle, windowId: WINDOW, snapshotId: state2.snapshotId, elementId: 'r1', clickCount: 1,
+    }))
+    assert.deepEqual(clicked, { dispatched: true })
+    const tapCall = deck.device.calls.find(call => call.name === 'phone_tap')
+    assert.deepEqual(tapCall.args, { ref: 'r1', snapshotId: state2.snapshotId, clicks: 1 })
+
+    const state3 = valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
+    const typed = valueOf(await callCua('setValue', {
+      appHandle, windowId: WINDOW, snapshotId: state3.snapshotId, elementId: 'r2', value: '杭州',
+    }))
+    assert.deepEqual(typed, { dispatched: true })
+    const typeCall = deck.device.calls.find(call => call.name === 'phone_type_text')
+    assert.deepEqual(typeCall.args, { ref: 'r2', snapshotId: state3.snapshotId, text: '杭州' })
+
+    const state4 = valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
+    assert.match(state4.tree, /杭州/)
+    const cleared = valueOf(await callCua('setValue', {
+      appHandle, windowId: WINDOW, snapshotId: state4.snapshotId, elementId: 'r2', value: '',
+    }))
+    assert.deepEqual(cleared, { dispatched: true })
+    const clearCall = deck.device.calls.find(call => call.name === 'phone_clear_text')
+    assert.deepEqual(clearCall.args, { ref: 'r2', snapshotId: state4.snapshotId })
+
+    const staleBack = await callCua('pressKey', { appHandle, windowId: WINDOW, key: 'Back' })
+    assert.equal(staleBack.result.isError, true)
+    assert.equal(deck.device.calls.some(call => call.name === 'phone_back'), false)
+    valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
+    const back = valueOf(await callCua('pressKey', { appHandle, windowId: WINDOW, key: 'Back' }))
+    assert.deepEqual(back, { dispatched: true })
+    assert.ok(deck.device.calls.some(call => call.name === 'phone_back'))
+
+    const relaunch = valueOf(await callCua('launchApp', { appHandle }))
+    assert.equal(relaunch.appHandle, appHandle)
+    assert.equal(relaunch.running, true)
+    assert.equal(relaunch.dispatched, true)
+    assert.ok(deck.device.calls.filter(call => call.name === 'phone_tap').length >= 1)
+    // Coordinate click after a screenshot goes through the real upstream coordinate mapper.
+    const state5 = valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
+    assert.equal(state5.windowId, WINDOW)
+    const coordShot = valueOf(await callCua('screenshot', { appHandle, windowId: WINDOW }))
+    assert.equal(coordShot.windowId, WINDOW)
+    await callCua('click', { appHandle, windowId: WINDOW, x: 300, y: 400, clickCount: 1 })
+    const taps = deck.device.calls.filter(call => call.name === 'phone_tap')
+    const coordTap = taps[taps.length - 1]
+    assert.deepEqual(coordTap.args, { x: 400, y: 300, clicks: 1 })
+
+    // Unsupported input is rejected before any device dispatch.
+    const before = deck.device.calls.length
+    const rejected = await callCua('typeText', { appHandle, windowId: WINDOW, text: 'no' })
+    assert.equal(rejected.result.isError, true)
+    assert.equal(deck.device.calls.length, before)
+
+    // Release the turn so the fake endpoint can verify the lease cleanup.
+    ctx.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(deck.device.claimed, false)
+    assert.equal(deck.device.released, true)
+
+    await ctx.fiber.dispose()
+  } finally {
+    if (hostHandle) {
+      try { await hostHandle.ctx.fiber.dispose() } catch {}
+    }
+    await deck.close()
+  }
+})
+
+
+test('disabled plugin and an occupied computer-use provider have no side effects', async () => {
+  const { installAndroidProvider } = await import('../lib/cua/provider.js')
+  let effects = 0
+  let installed = false
+  const previousBinding = process.env.DECK_WEB_PHONE_BINDING
+  delete process.env.DECK_WEB_PHONE_BINDING
+  try {
+    assert.equal(await apply({ effect() { effects += 1 } }, { url: 'http://127.0.0.1:1/mcp', authorization: 'x', webHost: WEB_HOST }), undefined)
+    assert.equal(await apply({ effect() { effects += 1 } }, { enabled: false }), undefined)
+  } finally {
+    if (previousBinding !== undefined) process.env.DECK_WEB_PHONE_BINDING = previousBinding
+  }
+  assert.equal(effects, 0)
+
+  const occupied = await installAndroidProvider({
+    effect() { effects += 1 },
+    get(name) {
+      if (name === 'computerUse') return { providerName: 'another-provider' }
+      return undefined
+    },
+  }, {
+    hostModules: {
+      cua: {
+        installCua() { installed = true; throw new Error('must not preempt') },
+        CuaConfig(value) { return value },
+      },
+    },
+  })
+  assert.equal(occupied.installed, false)
+  assert.equal(occupied.reason, 'computer-use-occupied')
+  assert.equal(installed, false)
+  assert.equal(effects, 0)
+})
+
+test('getApp negotiates before tools and launch omits user for the primary app only', async () => {
+  const { createDispatcher } = await import('../lib/cua/operations.js')
+  const actions = []
+  let version = undefined
+  const transport = {
+    async rpc(method) {
+      assert.equal(method, 'phone/capabilities')
+      return { schemaVersion: 1, androidUseVersion: version, tools: [
+        'phone_list_apps','phone_launch_app','phone_list_elements','phone_screenshot',
+        'phone_tap','phone_scroll','phone_type_text','phone_clear_text','phone_back','phone_observe',
+      ] }
+    },
+    async call(name, args) {
+      actions.push([name, args])
+      if (name === 'phone_list_apps') return {content: {ok:true, apps: [
+        { package: PACKAGE, label: 'Primary' },
+        { package: PACKAGE, label: 'Copy', user: 10 },
+        { package: 'org.example.blocked', label: 'Blocked', blocked: true },
+      ]}}
+      assert.equal(name, 'phone_launch_app')
+      return {content:{ok:true,currentApp:PACKAGE},androidUse:{...DISPLAY,user:args.user ?? 0}}
+    },
+  }
+  const binding = { agent: {} }
+  const dispatch = createDispatcher({transport,session:{async claim(){return {token:'turn'}}}})
+  const select = selector => dispatch(binding, {method:'getApp',params:{selector}})
+  await assert.rejects(select('Primary'), {code:'ANDROID_USE_UNSUPPORTED'})
+  assert.deepEqual(actions, [])
+  version = 1
+  await assert.rejects(select('Blocked'), {code:'APP_BLOCKED'})
+  for (const selector of ['Primary','Copy']) {
+    const {appHandle}=await select(selector)
+    await dispatch(binding,{method:'launchApp',params:{appHandle}})
+    assert.deepEqual(actions.at(-1),['phone_launch_app',selector === 'Primary'
+      ? {package:PACKAGE} : {package:PACKAGE,user:10}])
+  }
+})

@@ -1,0 +1,326 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { registerHandoff } from '../lib/handoff.js'
+
+const binding = {
+  agent: { session: { id: 'session-a', header: { origin: 'user', cwd: '/work/project' } } },
+  sessionId: 'session-a',
+  hostId: '0123456789abcdef0123456789abcdef',
+  cwd: '/work/project',
+  origin: 'user',
+  interactive: true,
+}
+
+const tool = {
+  name: 'hand_to_user',
+  description: 'Ask the user to take over the phone',
+  inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+}
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+function fakeCtx() {
+  const registered = []
+  const effects = []
+  return {
+    registered,
+    effects,
+    tools: {
+      register(definition) {
+        registered.push(definition)
+        return () => {
+          const index = registered.indexOf(definition)
+          if (index >= 0) registered.splice(index, 1)
+        }
+      },
+    },
+    effect(fn) {
+      effects.push(fn())
+    },
+  }
+}
+
+function createToolDefinition(ctx, config) {
+  return {
+    name: config.name,
+    rawName: config.rawName,
+    description: config.description,
+    inputSchema: config.inputSchema,
+    call: config.call,
+  }
+}
+
+function rejectsWith(promise, code) {
+  return assert.rejects(promise, error => {
+    assert.equal(error.code, code)
+    return true
+  })
+}
+
+test('registerHandoff registers only mcp__deck_phone__hand_to_user and reuses lease', async () => {
+  const ctx = fakeCtx()
+  const claims = []
+  const releases = []
+  const rpcCalls = []
+  const session = {
+    current: () => binding,
+    async claim(bound, signal) {
+      claims.push({ bound, signal })
+      return { token: 'tok-1' }
+    },
+    async release(bound) { releases.push(bound) },
+  }
+  const transport = {
+    async rpc(method, params, bound, signal) {
+      rpcCalls.push({ method, params, bound, signal })
+      if (method === 'tools/call') {
+        return {
+          isError: false,
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, waiting: false }) }],
+        }
+      }
+      return {}
+    },
+  }
+  const handle = await registerHandoff(ctx, {
+    transport, session, tool, createToolDefinition,
+  })
+  assert.equal(ctx.registered.length, 1)
+  assert.equal(ctx.registered[0].name, 'mcp__deck_phone__hand_to_user')
+  assert.equal(handle.name, 'mcp__deck_phone__hand_to_user')
+  assert.equal(ctx.registered[0].description, tool.description)
+  assert.deepEqual(ctx.registered[0].inputSchema, tool.inputSchema)
+
+  const controller = new AbortController()
+  const result = await ctx.registered[0].call({ text: 'please tap', _meta: { callId: 'model' } }, {
+    agent: binding.agent, signal: controller.signal, callId: 'outer-call',
+  })
+  assert.deepEqual(result, {
+    isError: false,
+    content: [{ type: 'text', text: JSON.stringify({ ok: true, waiting: false }) }],
+  })
+  assert.equal(claims.length, 1)
+  assert.equal(claims[0].bound, binding)
+  assert.equal(releases.length, 0)
+  const callRpc = rpcCalls.find(call => call.method === 'tools/call')
+  assert.equal(callRpc.bound.toolScope, 'user')
+  assert.equal(callRpc.params.name, 'hand_to_user')
+  assert.deepEqual(callRpc.params.arguments, { text: 'please tap' })
+  assert.match(callRpc.params._meta.callId, /^[0-9a-f-]{36}$/)
+  assert.equal(callRpc.signal.aborted, false)
+  handle.dispose()
+})
+
+test('handoff discovery uses tools/list with user scope and rejects other tools', async () => {
+  const ctx = fakeCtx()
+  const seen = []
+  const session = { current: () => binding, async claim() { return { token: 't' } } }
+  const transport = {
+    async rpc(method, params, bound) {
+      seen.push({ method, bound })
+      if (method === 'tools/list') return { tools: [tool] }
+      return { isError: false, content: [] }
+    },
+  }
+  await registerHandoff(ctx, {
+    transport, session, tool: undefined, binding, createToolDefinition, discoveryTimeoutMs: 1000,
+  })
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].method, 'tools/list')
+  assert.equal(seen[0].bound.toolScope, 'user')
+  assert.equal(ctx.registered[0].name, 'mcp__deck_phone__hand_to_user')
+
+  const empty = fakeCtx()
+  await rejectsWith(registerHandoff(empty, {
+    transport: {
+      async rpc() { return { tools: [{ name: 'phone_tap' }] } },
+    },
+    session, binding, createToolDefinition,
+  }), 'HANDOFF_TOOL_MISSING')
+  assert.equal(empty.registered.length, 0)
+
+  await rejectsWith(registerHandoff(fakeCtx(), {
+    transport, session, tool: { name: 'phone_tap' }, createToolDefinition,
+  }), 'INVALID_OPTIONS')
+  await rejectsWith(registerHandoff({}, { transport, session, tool, createToolDefinition }), 'INVALID_OPTIONS')
+})
+
+test('pre-cancel and in-flight cancellation never dispatch or fake approval', async () => {
+  const ctx = fakeCtx()
+  let claimCount = 0
+  let rpcCount = 0
+  const rpcGate = deferred()
+  let rpcSignal
+  const session = {
+    current: () => binding,
+    async claim() { claimCount += 1; return { token: 't' } },
+  }
+  const transport = {
+    rpc(method, params, bound, signal) {
+      rpcCount += 1
+      rpcSignal = signal
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { code: 'CANCELLED' })), { once: true })
+        rpcGate.promise.then(resolve, reject)
+      })
+    },
+  }
+  const handle = await registerHandoff(ctx, {
+    transport, session, tool, createToolDefinition,
+  })
+  const definition = ctx.registered[0]
+  await rejectsWith(definition.call({ text: 'hi' }, { signal: AbortSignal.abort(), callId: 'call-pre' }), 'CANCELLED')
+  assert.equal(claimCount, 0)
+  assert.equal(rpcCount, 0)
+
+  const controller = new AbortController()
+  const pending = definition.call({ text: 'waiting' }, { signal: controller.signal, callId: 'call-wait' })
+  await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(claimCount, 1)
+  assert.equal(rpcCount, 1)
+  assert.equal(rpcSignal.aborted, false)
+  controller.abort()
+  await rejectsWith(pending, 'CANCELLED')
+  assert.equal(rpcSignal.aborted, true)
+  assert.equal(ctx.registered.length, 1)
+  handle.dispose()
+  assert.equal(ctx.registered.length, 0)
+})
+
+test('disposal aborts a waiting handoff independently of the outer turn', async () => {
+  const ctx = fakeCtx()
+  let rpcSignal
+  const session = { current: () => binding, async claim() { return { token: 't' } } }
+  const transport = {
+    rpc(method, params, bound, signal) {
+      rpcSignal = signal
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('disposed'), { code: 'CANCELLED' })), { once: true })
+      })
+    },
+  }
+  await registerHandoff(ctx, {
+    transport, session, tool, createToolDefinition,
+  })
+  const controller = new AbortController()
+  const pending = ctx.registered[0].call({ text: 'wait' }, { signal: controller.signal, callId: 'call-dispose' })
+  await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(rpcSignal.aborted, false)
+  // ctx.effect registered the lifetime disposer.
+  assert.equal(ctx.effects.length, 1)
+  ctx.effects[0]()
+  await rejectsWith(pending, 'CANCELLED')
+  assert.equal(rpcSignal.aborted, true)
+  assert.equal(controller.signal.aborted, false)
+  assert.equal(ctx.registered.length, 0)
+})
+
+
+test('real transport uses trusted execution.callId for handoff and cancellation while _meta.callId stays random', async () => {
+  const { createServer } = await import('node:http')
+  const { createDeckTransport } = await import('../lib/transport.js')
+  const requests = []
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  const server = createServer((req, res) => {
+    const chunks = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', async () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      requests.push(parsed)
+      if (parsed.method === 'notifications/cancelled') {
+        res.writeHead(202)
+        res.end()
+        return
+      }
+      if (parsed.method === 'tools/call' && parsed.id === 'exec-id-1') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({
+          jsonrpc: '2.0', id: parsed.id,
+          result: { isError: false, content: [{ type: 'text', text: '{}' }] },
+        }))
+        return
+      }
+      await pending
+      try {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({
+          jsonrpc: '2.0', id: parsed.id,
+          result: { isError: false, content: [{ type: 'text', text: '{}' }] },
+        }))
+      } catch {}
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  const transport = createDeckTransport({
+    url: `http://127.0.0.1:${port}/mcp`, authorization: 'test-secret',
+    webHost: '0123456789abcdef0123456789abcdef',
+  })
+  const ctx = fakeCtx()
+  const session = { current: () => binding, async claim() { return { token: 't' } } }
+  const handle = await registerHandoff(ctx, { transport, session, tool, createToolDefinition })
+  const definition = ctx.registered[0]
+  try {
+    await definition.call({ text: 'one' }, { callId: 'exec-id-1', signal: new AbortController().signal })
+    const first = requests.find(entry => entry.method === 'tools/call')
+    assert.equal(first.id, 'exec-id-1')
+    assert.match(first.params._meta.callId, /^[0-9a-f-]{36}$/)
+    assert.notEqual(first.params._meta.callId, 'exec-id-1')
+
+    const controller = new AbortController()
+    const waiting = definition.call({ text: 'two' }, { callId: 'exec-id-2', signal: controller.signal })
+    while (!requests.some(entry => entry.method === 'tools/call' && entry.id === 'exec-id-2')) {
+      await new Promise(resolve => setTimeout(resolve, 2))
+    }
+    const second = requests.find(entry => entry.method === 'tools/call' && entry.id === 'exec-id-2')
+    assert.equal(second.id, 'exec-id-2')
+    assert.match(second.params._meta.callId, /^[0-9a-f-]{36}$/)
+    assert.notEqual(second.params._meta.callId, 'exec-id-2')
+    controller.abort()
+    await new Promise(resolve => waiting.then(() => resolve(), () => resolve()))
+    const cancelled = requests.find(entry => entry.method === 'notifications/cancelled')
+    assert.equal(cancelled.params.requestId, 'exec-id-2')
+    release()
+  } finally {
+    release()
+    handle.dispose()
+    await transport.close()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+test('handoff joins the turn signal and tracks its waiting request', async () => {
+  const ctx = fakeCtx()
+  const turn = new AbortController()
+  const tracked = []
+  const session = {
+    current: () => binding,
+    async claim() { return { token: 't' } },
+    signal: () => turn.signal,
+    track(bound, promise) { tracked.push(promise); return promise },
+  }
+  let rpcSignal
+  const transport = {
+    rpc(method, params, bound, signal) {
+      rpcSignal = signal
+      return new Promise((resolve, reject) => {
+        if (signal.aborted) reject(Object.assign(new Error('cancelled'), { code: 'CANCELLED' }))
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { code: 'CANCELLED' })), { once: true })
+      })
+    },
+  }
+  await registerHandoff(ctx, { transport, session, tool, createToolDefinition })
+  const pending = ctx.registered[0].call({ text: 'wait' }, { callId: 'call-track', signal: new AbortController().signal })
+  await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(tracked.length, 1)
+  assert.equal(rpcSignal.aborted, false)
+  turn.abort()
+  await rejectsWith(pending, 'CANCELLED')
+  assert.equal(rpcSignal.aborted, true)
+})
