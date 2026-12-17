@@ -92,7 +92,7 @@ function expectedEquals(actual, expected) {
     JSON.stringify(actual.bounds) === JSON.stringify(expected.bounds)
 }
 
-async function startFakeDeck() {
+async function startFakeDeck(web = false) {
   const device = {
     ...DISPLAY,
     bounds: { ...DISPLAY.bounds },
@@ -112,6 +112,7 @@ async function startFakeDeck() {
     'phone_list_elements', 'phone_screenshot', 'phone_tap', 'phone_scroll',
     'phone_type_text', 'phone_clear_text', 'phone_back',
   ]
+  if (web) tools.splice(tools.indexOf('phone_screenshot'), 1)
   const server = createServer((req, res) => {
     const chunks = []
     req.on('data', chunk => chunks.push(chunk))
@@ -172,6 +173,9 @@ async function startFakeDeck() {
       }
       const name = params.name
       const args = params.arguments || {}
+      assert.equal(args.cuaApplicationId, undefined)
+      if (name === 'phone_list_apps') assert.equal(meta.cuaApplicationId, undefined)
+      else if (name.startsWith('phone_')) assert.equal(meta.cuaApplicationId, 'a'.repeat(64))
       device.calls.push({ name, args: { ...args }, expected: meta.androidUse })
       if (meta.androidUse !== undefined && !expectedEquals(meta.androidUse, metadata(device))) {
         reply(toolResult({ ok: false, error: 'android_use_mismatch' }))
@@ -190,7 +194,7 @@ async function startFakeDeck() {
           reply(toolResult({
             ok: true,
             apps: [
-              { package: PACKAGE, label: 'Probe', user: APP_USER },
+              { package: PACKAGE, label: 'Probe', user: APP_USER, cuaIdentity: { id: 'a'.repeat(64), persistable: true } },
               { package: 'com.example.other', label: 'Other' },
             ],
           }))
@@ -227,12 +231,19 @@ async function startFakeDeck() {
             ],
           }, { androidUse: metadata(device) }))
           return
+        case 'phone_observe':
         case 'phone_screenshot':
           if (!device.launched) {
             reply(toolResult({ ok: false, error: 'no_app_open' }))
             return
           }
           if (!requireExpected()) return
+          if (device.changedAfterTap) {
+            reply(toolResult({ ok: false, error: 'phone_screen_changed' }))
+            return
+          }
+          const preserve = name === 'phone_observe' && meta.captureOnly === true && !device.legacy
+          if (name === 'phone_observe' && !preserve) device.snapshot += 1
           device.screenshots += 1
           reply(toolResult({
             ok: true,
@@ -240,6 +251,7 @@ async function startFakeDeck() {
             width: device.bounds.width,
             height: device.bounds.height,
             screenshotId: device.screenshots,
+            ...(preserve ? { snapshotPreserved: true } : {}),
           }, {
             images: [{ data: pngData(device.bounds.width, device.bounds.height), mimeType: 'image/png' }],
             androidUse: metadata(device),
@@ -296,7 +308,7 @@ async function startFakeDeck() {
   }
 }
 
-async function createRealHost(config) {
+async function createRealHost(config, consent) {
   const { Context } = await host('@deepseek-ai/cordis')
   const SystemPrompt = (await host('@deepseek-ai/dsh-system-prompt')).default
   const Tools = (await host('@deepseek-ai/dsh-tools')).default
@@ -306,8 +318,23 @@ async function createRealHost(config) {
   const Attachment = await host('@deepseek-ai/dsh-attachment')
   const Scope = await host('@deepseek-ai/dsh-scope')
   const cuaHost = await host('@deepseek-ai/dsh-cua')
+  const { createDeckTransport } = await import('../lib/transport.js')
 
   const ctx = new Context()
+  if (consent) {
+    ctx.provide('profileContext', { dir: consent.dir })
+    ctx.provide('storageDomain', {
+      async open(spec) {
+        return {
+          global: {
+            get: () => structuredClone(consent.data ?? spec.global.initial),
+            set: async data => { consent.data = structuredClone(data) },
+          },
+          async close() {},
+        }
+      },
+    })
+  }
   const projectionHandle = {
     stateOf: () => undefined,
     readerFor: () => () => undefined,
@@ -400,30 +427,32 @@ async function createRealHost(config) {
     const question = request.questions[0]
     const approve = question.options?.find(option => option.label === 'Allow for this session')?.label
       ?? question.options?.[0]?.label
-    return { answers: [{ id: question.id, selected: [approve] }] }
+    return { answers: [{ id: question.id, selected: [consent?.decision ?? approve] }] }
   })
-  const previousBinding = process.env.DECK_WEB_PHONE_BINDING
-  process.env.DECK_WEB_PHONE_BINDING = '1'
-  try {
-    await ctx.plugin({ name: 'dsh-cua-android', inject, apply }, {
-      ...config,
-      hostModules: { cua: cuaHost },
-      cua: {
-        agentPreset: false,
-        offerSkill: false,
-        allowedApps: [],
-        screenshotTarget: { longEdge: 2048, maxBytes: 4 * 1024 * 1024 },
-        timeoutMs: 5000,
-        connectTimeoutMs: 1000,
-        graceMs: 1000,
-        maxElements: 200,
-        maxDepth: 20,
-      },
-    })
-  } finally {
-    if (previousBinding === undefined) delete process.env.DECK_WEB_PHONE_BINDING
-    else process.env.DECK_WEB_PHONE_BINDING = previousBinding
-  }
+  const { url, authorization, webHost, ...pluginConfig } = config
+  ctx.provide('deckPhoneBridge', {
+    open() {
+      return {
+        transport: createDeckTransport({ url, authorization, webHost }),
+        webHost,
+      }
+    },
+  })
+  await ctx.plugin({ name: 'dsh-cua-android', inject, apply }, {
+    ...pluginConfig,
+    hostModules: { cua: cuaHost },
+    cua: {
+      agentPreset: false,
+      offerSkill: false,
+      allowedApps: [],
+      screenshotTarget: { longEdge: 2048, maxBytes: 4 * 1024 * 1024 },
+      timeoutMs: 5000,
+      connectTimeoutMs: 1000,
+      graceMs: 1000,
+      maxElements: 200,
+      maxDepth: 20,
+    },
+  })
   assert.equal(ctx.get('computerUse').providerName, 'dsh-cua')
   return { ctx, agent, approvals, MemoryAttachments }
 }
@@ -596,13 +625,26 @@ test('disabled plugin and an occupied computer-use provider have no side effects
   const { installAndroidProvider } = await import('../lib/cua/provider.js')
   let effects = 0
   let installed = false
-  const previousBinding = process.env.DECK_WEB_PHONE_BINDING
-  delete process.env.DECK_WEB_PHONE_BINDING
+  const previousEnv = {
+    DECK_WEB_PHONE_BINDING: process.env.DECK_WEB_PHONE_BINDING,
+    DECK_PHONE_MCP_URL: process.env.DECK_PHONE_MCP_URL,
+    DECK_PHONE_MCP_AUTH: process.env.DECK_PHONE_MCP_AUTH,
+    DECK_WEB_HOST_ID: process.env.DECK_WEB_HOST_ID,
+  }
+  process.env.DECK_WEB_PHONE_BINDING = '1'
+  process.env.DECK_PHONE_MCP_URL = 'http://127.0.0.1:1/mcp'
+  process.env.DECK_PHONE_MCP_AUTH = 'Bearer test-only-env-secret'
+  process.env.DECK_WEB_HOST_ID = WEB_HOST
   try {
-    assert.equal(await apply({ effect() { effects += 1 } }, { url: 'http://127.0.0.1:1/mcp', authorization: 'x', webHost: WEB_HOST }), undefined)
+    // Connection parameters are never read from the environment or plugin
+    // config: without the host-managed bridge the provider stays disabled.
+    assert.equal(await apply({ effect() { effects += 1 }, get() { return undefined } }, { enabled: true }), undefined)
     assert.equal(await apply({ effect() { effects += 1 } }, { enabled: false }), undefined)
   } finally {
-    if (previousBinding !== undefined) process.env.DECK_WEB_PHONE_BINDING = previousBinding
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
   }
   assert.equal(effects, 0)
 
@@ -678,6 +720,8 @@ test('getApp negotiates before tools and launch omits user for the primary app o
   const { createDispatcher } = await import('../lib/cua/operations.js')
   const actions = []
   let version = undefined
+  let identity
+  let forwarded
   const transport = {
     async rpc(method) {
       assert.equal(method, 'phone/capabilities')
@@ -686,10 +730,11 @@ test('getApp negotiates before tools and launch omits user for the primary app o
         'phone_tap','phone_scroll','phone_type_text','phone_clear_text','phone_back','phone_observe',
       ] }
     },
-    async call(name, args) {
+    async call(name, args, bound) {
+      forwarded = bound.cuaApplicationId
       actions.push([name, args])
       if (name === 'phone_list_apps') return {content: {ok:true, apps: [
-        { package: PACKAGE, label: 'Primary' },
+        { package: PACKAGE, label: 'Primary', cuaIdentity: identity },
         { package: PACKAGE, label: 'Copy', user: 10 },
         { package: 'org.example.blocked', label: 'Blocked', blocked: true },
       ]}}
@@ -705,11 +750,26 @@ test('getApp negotiates before tools and launch omits user for the primary app o
   version = 1
   await assert.rejects(select('Blocked'), {code:'APP_BLOCKED'})
   for (const selector of ['Primary','Copy']) {
-    const {appHandle}=await select(selector)
+    const {appHandle, authorization}=await select(selector)
+    assert.equal(authorization.persistable, false)
     await dispatch(binding,{method:'launchApp',params:{appHandle}})
     assert.deepEqual(actions.at(-1),['phone_launch_app',selector === 'Primary'
       ? {package:PACKAGE} : {package:PACKAGE,user:10}])
   }
+  identity = {id: 'a'.repeat(64), persistable: true}
+  const original = await select('Primary')
+  assert.equal(original.authorization.id, identity.id)
+  assert.equal(original.authorization.persistable, undefined)
+  identity = {id: 'b'.repeat(64), persistable: false}
+  const changed = await select('Primary')
+  assert.notEqual(changed.appHandle, original.appHandle)
+  assert.equal(changed.authorization.persistable, false)
+  await dispatch(binding, { method:'launchApp', params: {
+    appHandle: changed.appHandle, cuaApplicationId: original.authorization.id,
+  } })
+  assert.equal(forwarded, identity.id)
+  identity = {id: 'invalid', persistable: true}
+  await assert.rejects(select('Primary'), {code:'INVALID_PAYLOAD'})
 })
 
 test('Web Deck can supply the window PNG through phone_observe without phone_screenshot', async () => {
@@ -740,4 +800,128 @@ test('Web Deck can supply the window PNG through phone_observe without phone_scr
   const shot=await invoke(binding,{method:'screenshot',params:{appHandle,windowId:WINDOW}})
   assert.equal(shot.pixelWidth, DISPLAY.bounds.width)
   assert.equal(shot.pixelHeight, DISPLAY.bounds.height)
+})
+
+test('official CUA bridge keeps Web refs over a confirmed pixel read and rejects old frames', async () => {
+  const { connectCua } = await import('@deepseek-ai/dsh-cua/bridge')
+  const deck = await startFakeDeck(true)
+  let hostHandle
+  try {
+    hostHandle = await createRealHost({ url: deck.url, authorization: AUTH, webHost: WEB_HOST })
+    const { ctx, agent } = hostHandle
+    ctx.emit('session/event', agent.session, { type: 'turn/start' })
+    ctx.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    let id = 0
+    const api = connectCua(() => async operation => {
+      const { results } = await ctx.tools.execute({
+        calls: [{ type: 'tool-call', id: 'web-' + (++id), name: 'cua', arguments: JSON.stringify(operation) }],
+        signal: new AbortController().signal, agent,
+      })
+      const result = results[0].result
+      if (result.isError) throw new Error(JSON.stringify(result))
+      if (operation.method !== 'screenshot') return result.value
+      const { attachment } = result.content.find(block => block.type === 'image')
+      return { attachmentId: 'test', path: 'screen.png', width: attachment.width, height: attachment.height }
+    })
+    const app = await api.getApp('Probe')
+    const [window] = await app.getWindows()
+    const win = await app.getWindow(window.windowId)
+    const taps = () => deck.device.calls.filter(call => call.name === 'phone_tap')
+    for (const target of ['r1', [300, 400]]) {
+      assert.match(await win.getAccessibilityTree(), /Mark probe/)
+      const snapshot = deck.device.snapshot
+      await win.getScreenshot()
+      assert.equal(deck.device.snapshot, snapshot)
+      assert.equal((await win.click(target)).dispatched, true)
+    }
+    assert.equal(taps().length, 2)
+    assert.equal(taps()[0].args.ref, 'r1')
+    assert.deepEqual(taps()[1].args, { x: 400, y: 300, clicks: 1 })
+    await win.getAccessibilityTree()
+    await app.getWindows()
+    await assert.rejects(win.click('r1'), /STALE_SNAPSHOT/)
+    deck.device.legacy = true
+    await win.getAccessibilityTree()
+    await win.getScreenshot()
+    await assert.rejects(win.click('r1'), /STALE_SNAPSHOT/)
+    await assert.rejects(win.click([300, 400]), /STALE_SNAPSHOT/)
+    assert.equal(taps().length, 2)
+    await win.getAccessibilityTree()
+    assert.equal((await win.click('r1')).dispatched, true)
+    assert.equal(taps().length, 3)
+    // A failed verification after a dispatched action must not replay the tap.
+    deck.device.changedAfterTap = true
+    await assert.rejects(win.getScreenshot(), /phone_screen_changed/)
+    assert.equal(taps().length, 3)
+    deck.device.changedAfterTap = false
+    const [current] = await app.getWindows()
+    const refreshed = await app.getWindow(current.windowId)
+    assert.match(await refreshed.getAccessibilityTree(), /Mark probe/)
+    assert.equal(taps().length, 3)
+    ctx.emit('session/event', agent.session, { type: 'turn/end' })
+  } finally {
+    if (hostHandle) await hostHandle.ctx.fiber.dispose()
+    await deck.close()
+  }
+})
+
+test('standalone guidance describes only program methods and read-only recovery', async () => {
+  const { getAndroidGuidance } = await import('../lib/cua/guidance.js')
+  const guidance = getAndroidGuidance('standalone', { methods: ['listWindows', 'getState', 'screenshot'] })
+  assert.doesNotMatch(guidance, /listWindows|Methods declared by/)
+  assert.match(guidance, /await app.getWindow\(windowId\)/)
+  assert.match(guidance, /@e92/)
+  assert.match(guidance, /inspect\(await win.getAccessibilityTree\(\)\)/)
+  assert.match(guidance, /Do not replay input/)
+})
+
+test('upstream CUA alone remembers decisions and restores asking without granting access', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const consent = { dir: await mkdtemp(join(tmpdir(), 'android-use-')), decision: 'Deny' }
+  const deck = await startFakeDeck()
+  let hostHandle
+  try {
+    hostHandle = await createRealHost({url: deck.url, authorization: AUTH, webHost: WEB_HOST}, consent)
+    const { ctx, agent, approvals } = hostHandle
+    ctx.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    let sequence = 0
+    const select = async () => {
+      const batch = await ctx.tools.execute({
+        calls: [{ type: 'tool-call', id: 'select-' + ++sequence, name: 'cua',
+          arguments: JSON.stringify({ method: 'getApp', params: { selector: 'Probe' } }) }],
+        signal: new AbortController().signal, agent,
+      })
+      return batch.results[0].result
+    }
+    const access = ctx.get('cuaAccess')
+    assert.equal((await select()).isError, true)
+    assert.equal(approvals.length, 1)
+    assert.equal((await access.applications()).blockedApps.length, 0)
+    consent.decision = 'Always deny'
+    assert.equal((await select()).isError, true)
+    assert.equal(approvals.length, 2)
+    const denied = await access.applications()
+    assert.equal(denied.blockedApps.length, 1)
+    assert.equal((await select()).isError, true)
+    assert.equal(approvals.length, 2)
+    await access.retryApproval(denied.blockedApps[0].id)
+    assert.equal((await access.applications()).blockedApps.length, 0)
+    assert.equal(deck.device.launches, 0)
+    consent.decision = 'Always allow'
+    const approved = await select()
+    assert.equal(approved.isError, false, JSON.stringify(approved.error))
+    assert.equal(approvals.length, 3)
+    const allowed = await access.applications()
+    assert.equal(allowed.allowedApps.length, 1)
+    await access.revoke(allowed.allowedApps[0].id)
+    assert.equal((await access.applications()).allowedApps.length, 0)
+    assert.equal((await select()).isError, false)
+    assert.equal(approvals.length, 3, 'already authorized conversation continues')
+  } finally {
+    if (hostHandle) await hostHandle.ctx.fiber.dispose()
+    await deck.close()
+    await rm(consent.dir, {recursive: true, force: true})
+  }
 })
