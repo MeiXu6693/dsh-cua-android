@@ -45,6 +45,19 @@ test('standalone guidance keeps the program object API without raw or handoff to
   assert.doesNotMatch(guidance, /mcp__|listWindows|\bphone_(?:list_apps|launch_app|observe|tap|scroll|type_text|clear_text|back|list_elements|screenshot)\b/)
 })
 
+test('guidance explains returned manual control and bounded unreadable recovery', () => {
+  const guidance = getAndroidGuidance('standalone', CAPABILITIES)
+  assert.match(guidance, /manual_control_changed/)
+  assert.match(guidance, /does not mean the user still holds control/)
+  assert.match(guidance, /call app\.getWindows\(\) once/)
+  assert.match(guidance, /never replay a dispatched action or request takeover again/)
+  assert.match(guidance, /OBSERVATION_FAILED/)
+  assert.match(guidance, /at most one fresh app\.getWindows\(\) and read/)
+  assert.match(guidance, /Do not loop window listings/)
+  assert.match(guidance, /or call launchApp as a refresh/)
+  assert.doesNotMatch(guidance, /mcp__|\bphone_(?:list_apps|launch_app|observe|tap|scroll|type_text|clear_text|back|list_elements|screenshot)\b/)
+})
+
 test('raw guidance keeps the declared capability method list contract', () => {
   const guidance = getAndroidGuidance('raw', CAPABILITIES)
   assert.match(guidance, /Methods declared by this device: getCapabilities, listApps, findApps, getApp, launchApp, listWindows, getState, screenshot, click, scroll, setValue, pressKey\./)

@@ -802,6 +802,152 @@ test('Web Deck can supply the window PNG through phone_observe without phone_scr
   assert.equal(shot.pixelHeight, DISPLAY.bounds.height)
 })
 
+test('manual_control_changed clears old observations, keeps the handle and explains recovery', async () => {
+  const { createDispatcher } = await import('../lib/cua/operations.js')
+  const binding = { agent: {} }
+  const calls = []
+  let snapshots = 0
+  let launches = 0
+  let manualError = false
+  let currentDisplay = {...DISPLAY, bounds: {...DISPLAY.bounds}}
+  const tools = [
+    'phone_list_apps', 'phone_launch_app', 'phone_list_elements', 'phone_tap',
+    'phone_scroll', 'phone_type_text', 'phone_clear_text', 'phone_back', 'phone_observe',
+  ]
+  const invoke = createDispatcher({
+    session: { async claim() { return {token: 'turn'} } },
+    transport: {
+      async rpc() { return {schemaVersion: 1, androidUseVersion: 1, tools} },
+      async call(name, args, bound) {
+        calls.push([name, args, bound])
+        if (name === 'phone_list_apps') {
+          if (manualError) return {content: {ok: false, error: 'manual_control_changed', message: 'untrusted raw text'}}
+          return {content: {ok: true, apps: [{package: PACKAGE, user: APP_USER, label: 'Probe'}]}}
+        }
+        if (name === 'phone_launch_app') {
+          launches++
+          return {content: {ok: true, currentApp: PACKAGE}, androidUse: currentDisplay}
+        }
+        if (name === 'phone_list_elements') {
+          return {images: [], content: {
+            ok: true, currentApp: PACKAGE, snapshotId: 'snap-' + (++snapshots),
+            elements: [{ref: '@e1', role: 'button', name: 'Probe', clickable: true}],
+          }, androidUse: currentDisplay}
+        }
+        if (name === 'phone_tap') return {images: [], content: {ok: true, dispatched: true, currentApp: PACKAGE}, androidUse: currentDisplay}
+        throw new Error('unexpected tool ' + name)
+      },
+    },
+  })
+  const { appHandle } = await invoke(binding, {method: 'getApp', params: {selector: 'Probe'}})
+  await invoke(binding, {method: 'launchApp', params: {appHandle}})
+  const [window] = await invoke(binding, {method: 'listWindows', params: {appHandle}})
+  const state = await invoke(binding, {method: 'getState', params: {appHandle, windowId: window.windowId}})
+
+  manualError = true
+  await assert.rejects(invoke(binding, {method: 'getApp', params: {selector: 'Probe'}}), error => {
+    assert.equal(error.code, 'manual_control_changed')
+    assert.match(error.message, /Control returned/)
+    assert.match(error.message, /does not mean the user still holds control/)
+    assert.match(error.message, /app\.getWindows\(\) once/)
+    assert.doesNotMatch(error.message, /untrusted raw text/)
+    return true
+  })
+  const taps = () => calls.filter(call => call[0] === 'phone_tap').length
+  assert.equal(taps(), 0)
+  await assert.rejects(invoke(binding, {method: 'click', params: {
+    appHandle, elementId: '@e1', snapshotId: state.snapshotId,
+  }}), error => error.code === 'NEEDS_OBSERVATION' || error.code === 'STALE_SNAPSHOT')
+  await assert.rejects(invoke(binding, {method: 'click', params: {
+    appHandle, x: 300, y: 400,
+  }}), error => error.code === 'NEEDS_OBSERVATION')
+  assert.equal(taps(), 0)
+
+  manualError = false
+  currentDisplay = {
+    ...currentDisplay,
+    generation: currentDisplay.generation + 1,
+    windowId: 'display:3:user:2:window:win-2',
+  }
+  const [again] = await invoke(binding, {method: 'listWindows', params: {appHandle}})
+  assert.equal(again.windowId, currentDisplay.windowId)
+  const fresh = await invoke(binding, {method: 'getState', params: {appHandle, windowId: again.windowId}})
+  const clicked = await invoke(binding, {method: 'click', params: {
+    appHandle, elementId: '@e1', snapshotId: fresh.snapshotId,
+  }})
+  assert.equal(clicked.dispatched, true)
+  assert.equal(taps(), 1)
+  assert.equal(launches, 1, 'manual recovery and window switch must not relaunch')
+})
+
+test('old app handle recovers a replacement window through listWindows without relaunch', async () => {
+  const { createDispatcher } = await import('../lib/cua/operations.js')
+  const binding = { agent: {} }
+  let launched = 0
+  let snapshots = 0
+  const expectedSent = []
+  const device = {
+    ...DISPLAY,
+    bounds: { ...DISPLAY.bounds },
+    generation: 5,
+    windowId: DISPLAY.windowId,
+  }
+  const currentMeta = () => ({
+    package: device.package, user: device.user, displayId: device.displayId,
+    displayInstance: device.displayInstance, generation: device.generation,
+    windowId: device.windowId, displayWidth: device.displayWidth, displayHeight: device.displayHeight,
+    bounds: { ...device.bounds },
+  })
+  const tools = [
+    'phone_list_apps', 'phone_launch_app', 'phone_list_elements', 'phone_tap',
+    'phone_scroll', 'phone_type_text', 'phone_clear_text', 'phone_back', 'phone_observe',
+  ]
+  const invoke = createDispatcher({
+    session: { async claim() { return {token: 'turn'} } },
+    transport: {
+      async rpc() { return {schemaVersion: 1, androidUseVersion: 1, tools} },
+      async call(name, args, bound) {
+        if (name === 'phone_list_apps') {
+          return {content: {ok: true, apps: [{package: PACKAGE, user: APP_USER, label: 'Probe'}]}}
+        }
+        if (name === 'phone_launch_app') {
+          launched++
+          return {content: {ok: true, currentApp: PACKAGE}, androidUse: currentMeta()}
+        }
+        assert.equal(name, 'phone_list_elements')
+        expectedSent.push(bound.androidUse?.windowId)
+        return {images: [], content: {
+          ok: true, currentApp: PACKAGE, snapshotId: 'snap-' + (++snapshots),
+          elements: [{ref: '@e1', role: 'button', name: 'Probe', clickable: true}],
+        }, androidUse: currentMeta()}
+      },
+    },
+  })
+  const { appHandle } = await invoke(binding, {method: 'getApp', params: {selector: 'Probe'}})
+  await invoke(binding, {method: 'launchApp', params: {appHandle}})
+  const [first] = await invoke(binding, {method: 'listWindows', params: {appHandle}})
+  assert.equal(first.windowId, DISPLAY.windowId)
+  const initial = await invoke(binding, {method: 'getState', params: {appHandle, windowId: first.windowId}})
+  assert.match(initial.tree, /@e1/)
+
+  device.windowId = 'display:3:user:2:window:win-2'
+  device.generation = 6
+  await assert.rejects(
+    invoke(binding, {method: 'getState', params: {appHandle, windowId: first.windowId}}),
+    error => error.code === 'WINDOW_MISMATCH',
+  )
+  const [successor] = await invoke(binding, {method: 'listWindows', params: {appHandle}})
+  assert.equal(successor.windowId, device.windowId)
+  assert.equal(launched, 1)
+  const recovered = await invoke(binding, {method: 'getState', params: {appHandle, windowId: successor.windowId}})
+  assert.match(recovered.tree, /@e1/)
+  assert.equal(launched, 1)
+  assert.equal(expectedSent[0], DISPLAY.windowId)
+  assert.equal(expectedSent[1], DISPLAY.windowId)
+  assert.equal(expectedSent[3], DISPLAY.windowId)
+  assert.equal(expectedSent.at(-1), device.windowId)
+})
+
 test('official CUA bridge keeps Web refs over a confirmed pixel read and rejects old frames', async () => {
   const { connectCua } = await import('@deepseek-ai/dsh-cua/bridge')
   const deck = await startFakeDeck(true)
