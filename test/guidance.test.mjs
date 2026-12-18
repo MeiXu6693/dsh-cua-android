@@ -39,6 +39,8 @@ test('standalone guidance keeps the program object API without raw or handoff to
   assert.match(guidance, /Use await cua\.findApps\(query\) then await cua\.getApp\(selector\)/)
   assert.match(guidance, /Check await app\.getWindows\(\) once before launching\./)
   assert.match(guidance, /Select the verified window with await app\.getWindow\(windowId\)\./)
+  assert.match(guidance, /Prefer a unique, visible target in the latest tree/)
+  assert.match(guidance, /Do not poll window sizes or inspect function source/)
   assert.match(guidance, /Use the exact ID in brackets, e\.g\. \[@e92\] means await win\.click\('@e92'\)\./)
   assert.doesNotMatch(guidance, /mcp__|listWindows|\bphone_(?:list_apps|launch_app|observe|tap|scroll|type_text|clear_text|back|list_elements|screenshot)\b/)
 })
