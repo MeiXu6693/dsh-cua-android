@@ -1,6 +1,8 @@
-# Android Use v1 接口约定
+# Android Use 接口约定
 
 执行路径由 DSH 官方 CUA、Android 提供方、Deck 本机 MCP 和 Android 副屏组成。Web 组合包只做装配和界面。模型不能指定连接、身份、授权、回合令牌或目标副屏。
+
+插件和 APP 共用同一套操作逻辑，不进行版本协商或版本字段校验。缺少所需能力时插件在调用任何手机工具前直接拒绝（`ANDROID_USE_UNSUPPORTED`），不静默降级、不调用设备。
 
 ## 代码边界
 
@@ -8,10 +10,10 @@
 | --- | --- | --- |
 | `lib/index.js` | `apply(ctx, config)` | 检查 Web 开关，装配服务并处理卸载 |
 | `lib/cua/provider.js` | `installAndroidProvider(ctx, options)` | 从宿主加载 CUA，检查唯一注册位，用 `installCua` 提供 Android 后端 |
-| `lib/cua/guidance.js` | `getAndroidGuidance(kind, capabilities)` | 向模型说明 Android 的限制与授权等待失败边界 |
+| `lib/cua/guidance.js` | `getAndroidGuidance(kind, capabilities)` | 向模型说明 Android 的限制和错误恢复方式 |
 | `lib/session.js` | `createSessionManager(ctx, options)` | 绑定 Agent，在交互回合内申请、保留和释放设备 |
 | `lib/cua/channel.js` | `createNativeChannel(binding, dispatch, limits)` | 有长度限制的 JSONL、单条在途请求、取消、关闭 |
-| `lib/cua/operations.js` | `createDispatcher(deps)` | 校验操作、选择应用、管理句柄和观察结果 |
+| `lib/cua/operations.js` | `createDispatcher(deps)` | 校验操作、选择应用、管理连接句柄和观察结果 |
 | `lib/cua/observation.js` | `decodeObservation(payload, target)` 和 `decodeScreenshot(payload, target)` | 复核目标，返回官方状态与 PNG 截图结构 |
 | `lib/cua/input.js` | `mapInput(method, params, frame)` 和 `toDeckPoint(point, frame)` | 纯函数，转换坐标、控件引用和动作参数 |
 | `lib/transport.js` | `createDeckTransport(options)` | 仅此模块访问本机 MCP，负责签名、响应校验和取消 |
@@ -28,9 +30,7 @@
 
 上行每条请求是 `{id, method, params}`，单条回复是 `{id, result}` 或 `{id, error: {code, message}}`。应用授权、工具定义、程序运行、截图附件和截图到窗口的换算由 [DSH CUA](https://github.com/deepseek-ai/deepseek-harness/tree/d87fa15ef2c744cab21b4684eb7bd3d882c36a39/packages/computer-use/cua) 管理。
 
-下行是经过身份校验的回环 HTTP JSON-RPC。每轮使用设备前要求 `phone/capabilities` 返回 `androidUseVersion: 1` 和所需工具。通过 `phone_list_apps` 查找应用。交互回合的应用条目可携带 `cuaIdentity: {id, persistable}`。Deck 由 Android 用户、包名和签名证书摘要派生 ID，不发送证书。无法核验签名时使用临时 ID 并禁用记住选项。旧端缺少该字段时保留会话模式和原设备校验。宿主选中句柄并批准后，提供方将该 ID 附加到签名请求的 `params._meta.cuaApplicationId`。该值仅用于核对应用身份，不是授权令牌，不能从模型参数复制。设备只在可信提供方通道、有效交互令牌、租约和当前目标一致时采用宿主审批，系统命令不适用。
-
-主用户的启动参数仅含 `package`，分身才传 `user`。应用发现和选中均不启动，获得授权后才调用 `phone_launch_app`。
+下行是经过身份校验的回环 HTTP JSON-RPC。每轮使用设备前要求 `phone/capabilities` 返回所需工具。通过 `phone_list_apps` 查找应用并取得 Deck 提供的 `cuaIdentity`；插件把该身份通过受签名的 `_meta.cuaApplicationId` 随工具调用传给 Deck。主用户的启动参数仅含 `package`，分身才传 `user`。应用发现和选中均不启动，获得授权后才调用 `phone_launch_app`（或发现窗口已打开时返回 `dispatched: false`）。
 
 设备为窗口观察返回 `result.structuredContent.androidUse`。以下数据仅示意字段类型。
 
@@ -47,15 +47,23 @@
 }
 ```
 
-输入将预期目标放入 `params._meta.androidUse`。设备必须在下发前复核占用、授权和目标。主屏、错包、错代、错窗和旧快照都要拒绝。状态树优先使用带 `snapshotId` 的控件引用。对像素点击，在原生窗口坐标上加窗口偏移，每轴按 `round(pixel * 999 / (size - 1))` 转整数格。纵向负值查看下方，横向负值查看右侧。对角滚动和组合键直接拒绝。
+输入将预期目标放入 `params._meta.androidUse`。设备在下发前复核占用、授权、应用和用户；同一已授权应用在当前副屏内替换原生 Accessibility 窗口是正常导航，自动绑定当前窗口，不需要模型重新 `getWindows()`；主屏、错应用、权限变化和显示重置仍拒绝。插件下发的是逻辑窗口句柄（一次会话内稳定）；底层 `windowId`/`generation`/`geometry` 在观察中更新并按应用目标校验。
 
-Web 端没有 `phone_screenshot` 时，截图请求使用 `phone_observe`，在签名的 `params._meta` 中设置 `captureOnly: true` 并提交预期窗口。设备通过不登记节点的只读观察核对目标，裁剪窗口 PNG，响应携带 `snapshotPreserved: true`。仅当响应属于同一应用、窗口和代次且不携带新树或快照时，插件才保留原元素引用。旧设备可能忽略标记，此时仍须重新取树。切换窗口、观察报错或输入下发后不可复用旧引用。验证失败时只读取当前界面，不自动重放点击。
+状态树的 `@eN` 是目标应用会话内的稳定元素身份，由 core 根据端口带来的匿名/有名字元素结构描述（名称形状、上下文标签、祖先角色/资源路径、位置）跨读屏匹配。执行元素动作（点击、输入、清空等）时，core 先对当前界面做一次新鲜内部观察并重新匹配该身份；找不到或有歧义返回 `ref_expired`（对外 `phone_ref_expired`）而不下发输入，不猜测坐标。`snapshotId` 用于观察/审计关联，不再因模型等待或页面重排而单独使稳定身份过期；只有目标会话重置/应用切换/权限变化才清空身份。
+
+对像素点击，在原生窗口坐标上加窗口偏移，每轴按 `round(pixel * 999 / (size - 1))` 转整数格。纵向负值查看下方，横向负值查看右侧。对角滚动和组合键直接拒绝。截图与树共享同一目标状态：`phone_observe` 的截图路径读取当前状态（peek），不清除或替换最近一次树；无根但只有一个可见应用窗口时，仍可返回截图/几何用于坐标操作，树为空。
+
+### 动态内容与错误语义
+
+动态内容（动画、轮播、时钟、倒计时）在读取期间变化是正常现象，不是目标失效：
+
+- `screenChangedDuringRead` 只作诊断信息保留，不使窗口或返回的树失效；插件不会往树里添加“Content changed while reading”前缀，也不要求模型等待整屏静止。
+- 只有应用/显示/授权范围真正变化才返回目标类错误：`phone_target_changed`、`phone_permission_changed`、`TARGET_MISMATCH`。恢复正常方式是确认/重新打开授权应用；同一应用换窗不要求重新列窗口。`phone_screen_changed` 仅保留为兼容性错误码。
+- 元素在当前界面找不到、有歧义或已消失返回 `ref_expired`/`phone_ref_expired`；应只重新读一次树并使用新的 @e 编号，不能自动改点旧坐标或重放输入。
+- 应用尚未就绪返回 `phone_app_not_ready` 或 `phone_metadata_unavailable`：等待后只调用一次 `getState()`（或 `app.launch()` 仅在应用确实未打开时），不再 `getWindows()` 循环。
+- 派发前拒绝返回 `dispatched=false`，插件不留下“未确认动作”；只有结果未知（网络中断、超时等）才保留未确认标记，且不自动重放。`task_paused` 表示用户打断或任务暂停，模型应停止输入并等待下一条用户消息。
 
 `dispatched` 仅代表已经下发。验证一次点击需要对同一目标重新读取并比对页面状态。接管请求沿用可信 `execution.callId` 作为 JSON-RPC 请求和取消的关联标识，以便 Bridge 卡片找到正确的用户等待请求。
-
-## 应用授权等待与错误边界
-
-`getApp` 的授权询问发生在提供方返回候选应用及其授权元数据之后，由官方 CUA 与 User Questions 处理；提供方不伪造、不改写或吞掉审批超时、取消、拒绝、不可用等错误。`APP_ACCESS_DENIED`、`APP_ACCESS_TIMED_OUT`、`APP_APPROVAL_UNAVAILABLE`、`APP_ACCESS_REVOKED` 及外层取消时的 `ASK_ABORTED` 都属于宿主公开结果。`lib/session.js` 只维护交互回合状态与设备租约，不观察审批结果或外层 PTC 超时，也不拦截同轮重复申请。模型侧停止、等待和禁止擅自排查的行为边界由 `lib/cua/guidance.js` 提供，并应与实际生效的标准预设 persona 一起验证。
 
 ## 跟进上游
 

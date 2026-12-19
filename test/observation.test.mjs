@@ -132,7 +132,8 @@ test('decodeObservation rejects main display metadata and screen conflicts', () 
     androidUse: { ...metadata, displayId: 0 },
   }), target))
   rejectsWith(() => decodeObservation(observationPayload({ currentApp: 'com.example.other' }), target), 'TARGET_MISMATCH')
-  rejectsWith(() => decodeObservation(observationPayload({ screenChangedDuringRead: true }), target), 'SCREEN_CHANGED')
+  // Dynamic content during a read is metadata, not a target change.
+  assert.match(decodeObservation(observationPayload({ screenChangedDuringRead: true }), target).tree, /Mark probe/)
   rejectsWith(() => decodeObservation(observationPayload({ viewport: { width: 1000, height: 1999 } }), target), 'GEOMETRY_MISMATCH')
   assert.throws(() => decodeObservation(observationPayload(), { ...target, displayId: 3 }))
   assert.throws(() => decodeObservation(observationPayload(), { ...target, displayId: 0 }))
@@ -215,7 +216,8 @@ test('decodeScreenshot returns NativeScreenshotResult for window or display pixe
   // Wrong display, current app, viewport and screen-change conflicts are rejected.
   assert.throws(() => decodeScreenshot(screenshotPayload(), { ...target, displayId: 3 }))
   rejectsWith(() => decodeScreenshot(screenshotPayload({}, { currentApp: 'com.example.other' }), target), 'TARGET_MISMATCH')
-  rejectsWith(() => decodeScreenshot(screenshotPayload({}, { screenChangedDuringRead: true }), target), 'SCREEN_CHANGED')
+  // Dynamic content during a read does not invalidate the window screenshot.
+  assert.equal(decodeScreenshot(screenshotPayload({}, { screenChangedDuringRead: true }), target).pixelWidth, 600)
   rejectsWith(() => decodeScreenshot(screenshotPayload({}, { viewport: { width: 1000, height: 1999 } }), target), 'GEOMETRY_MISMATCH')
   assert.throws(() => decodeScreenshot(screenshotPayload(), { ...target, displayId: 0 }))
 })
@@ -267,4 +269,17 @@ test('decodeScreenshot rejects size conflicts, protected pages, wrong windows an
   }), target), 'INVALID_METADATA')
   rejectsWith(() => decodeScreenshot(screenshotPayload({}, {}, { images: null }), target), 'INVALID_PAYLOAD')
   assert.throws(() => decodeScreenshot(screenshotPayload(), { ...target, package: 'com.other' }))
+})
+
+test('decodeObservation renders clickable, enabled, editable and actionable-ancestor metadata from the same snapshot', () => {
+  const payload = observationPayload({
+    tree: undefined,
+    elements: [
+      { ref: '@e1', role: 'button', name: 'Close', clickable: true, enabled: false, editable: false, focused: true, checked: true, selected: true, expanded: true },
+      { ref: '@e93', role: 'text', name: 'Label', actionableParent: '@e1' },
+    ],
+  })
+  const result = decodeObservation(payload, { ...target, windowId: 'win-1' })
+  assert.match(result.tree, /\[@e1\] button "Close" \(clickable, disabled, focused, checked, selected, expanded\)/)
+  assert.match(result.tree, /\[@e93\] text "Label" \(clickable-ancestor=@e1\)/)
 })

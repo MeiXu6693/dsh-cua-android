@@ -4,7 +4,7 @@
 
 [架构、函数签名和协议](docs/protocol.md)
 
-本仓库提供开发预览。联调需要支持 Android Use v1 的 Deck 和上游 DSH 0.3.0-rc.3，不能用旧版 Deck 或同名 npm 占位包替代。
+本仓库提供开发预览。联调需要支持 Android Use 的 Deck 和上游 DSH 0.3.0-rc.3，不能用旧版 Deck 或同名 npm 占位包替代。
 
 ## 依赖与加载
 
@@ -29,9 +29,9 @@
 
 配置与密钥只存在于 Node 侧，不会暴露给前端。
 
-每个交互回合首次使用设备时调用 `phone/capabilities` 协商 Deck 版本：必须声明 `androidUseVersion: 1` 且提供全部所需手机工具，否则直接拒绝，老版 Deck 不会收到启动、观察或输入请求。每轮操作使用 `tools/call` 返回的 `structuredContent.androidUse` 作为可信窗口元数据，并在下一次调用时通过 `_meta.androidUse` 携带预期目标和代次；设备端在执行前复核 `displayId > 0`、包名、用户、窗口与代次。
+每个交互回合首次使用设备时调用 `phone/capabilities` 获取所需手机工具清单，不进行协议版本协商；缺少所需工具时直接拒绝。每轮操作使用 `tools/call` 返回的 `structuredContent.androidUse` 作为可信窗口元数据，并在下一次调用时通过 `_meta.androidUse` 携带目标元数据；设备端以应用/用户/会话为主绑定，同一应用在当前副屏内替换原生窗口（同样的前台应用）时自动跟随，不要求模型重新列窗口；跨应用、权限撤销和显示重置仍拒绝。
 
-当 Deck 只提供 `phone_observe` 时，截图从该方法读取并严格检查目标窗口的 PNG。专用 `phone_screenshot` 可用时优先使用。缺图、窗口变化或尺寸不符都拒绝返回，不能重试已下发的写操作。
+当 Deck 只提供 `phone_observe` 时，截图从该方法读取并严格检查目标窗口的 PNG；专用 `phone_screenshot` 可用时优先使用。截图只读取当前目标状态（peek），不会清空或作废最近一次元素树；截图与树共享同一授权应用目标。无无障碍根但只有一个可见应用窗口时，目标元数据仍可用于截图/坐标操作，树为空并提示加载。缺图、尺寸不符或目标改变仍拒绝返回，不能重试已下发的写操作。
 
 ## 支持的方法
 
@@ -39,11 +39,11 @@
 
 `getCapabilities`、`listApps`、`findApps`、`getApp`、`launchApp`、`listWindows`、`getState`、`screenshot`、`click`、`scroll`、`setValue`、`pressKey`。
 
-- 只操作已授权应用在当前副屏（`displayId > 0`）上的窗口；设备能力必须声明 `androidUseVersion: 1`，观察结果必须携带真实窗口代次与几何信息。
-- Deck Web 组合包使用官方 `ui-cua` 开关和 `cuaEnabled` 生命周期。应用授权由 [DSH CUA](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/computer-use/cua/README.zh.md#permission-controls) 统一询问并按 profile 保存。设备开关不会自动授权应用。普通拒绝只限本次，已保存的允许或拒绝可在「手机连接 → 已保存的应用权限」点「再次询问」。不读写本地授权文件，不使用 `allowedApps` 维护另一套决策。
+- 只操作已授权应用在当前副屏（`displayId > 0`）上的窗口；观察结果携带可信窗口几何。对外窗口句柄是该应用会话的逻辑句柄，不因底层 Accessibility 窗口重建而失效。
 - `getApp` 只选择应用并返回可信授权元数据；审批通过后由官方 CUA 调用 `launchApp`。显式 `app.launch()` 兼容 `{ dispatched: true }`。
-- 截图只接受目标窗口整图（尺寸必须等于窗口 bounds）；受保护页面、错窗、旧代次、旋转或读取中变化的屏幕会被拒绝。
-- 输入只支持普通左键点击、单轴滚动、整框替换 `setValue`（空串清空）和 `pressKey('Back')`；不开放 `typeText`、`paste`、组合键、任意手势或系统命令。
+- 截图只接受目标窗口整图（尺寸必须等于窗口 bounds）；受保护页面、错窗口/应用、尺寸不符会被拒绝；读取期间动画或时钟变化不影响截图和目标；截图不会让已有树或元素身份失效。
+- 元素 id 是稳定身份，匿名图标由设备侧的结构路径/上下文/位置证据在动作时对新鲜界面重新解析；插件不做本地坐标猜测或长时重试。树里找不到元素时返回 `ref_expired`，不会派发或改点坐标。
+- 输入只支持普通左键点击、单轴滚动、整框替换 `setValue`（空串清空）和 `pressKey('Back')`；不开放 `typeText`、`paste`、组合键、任意手势或系统命令。一次输入派发后，需要成功观察（树或截图）才能发送下一次输入，避免在未确认状态上重放。
 - 每个 Agent 独立绑定会话和 NativeChannel；任何动作前先申请本回合手机租约，写动作不自动重试，动作结果需要重新观察确认。
 - `mcp__deck_phone__hand_to_user` 沿用同一会话绑定与租约。
 
@@ -58,12 +58,6 @@ CUA 的 `workspace-write` 程序运行在宿主提供的 Linux 沙箱中。Appin
 - 标准会话的实际工具表应包含 `cua_run_code`，不应直接暴露原始 `cua` 或底层 `phone_*`。
 - `bwrap` 探测需要 5 秒内成功；检查 guest 内 `command -v bwrap`、`bwrap --version` 和探测的退出码/耗时。
 - 原始模式会记录启动告警；API 或设备调用失败可能发生在 CUA 参数校验、应用授权、会话租约或 Android 执行层，需分别查看宿主错误码和设备能力响应。
-
-### 应用授权等待失败
-
-`getApp` 的授权确认由官方 DSH CUA / User Questions 在提供方返回应用候选之后发起。Android 提供方不伪造、不改写或吞掉审批错误，也不在 `lib/session.js` 或提供方内拦截同轮重复 `getApp`。提供方无法可靠观察审批结果或外层 PTC 超时，因此通过 `getAndroidGuidance` 告知模型：选择应用前简要提示可能出现确认卡；未回答、取消、明确拒绝、授权不可用、外层超时或结果未知时停止该应用操作，不在同轮延长预算、重新申请、扫描应用列表、尝试其他工具或自动打开接管卡；超时或结果未知时说明未确认并等待用户明确要求继续；仅在用户明确要求调试时才排查宿主、环境、配置或源码。普通 PTC API 用法错误可在 CUA 内纠正，不与审批等待或过期快照混同。
-
-目标宿主 0.3.0-rc.3 的公开错误分类：`APP_ACCESS_DENIED`（明确拒绝或取消审批）、`APP_ACCESS_TIMED_OUT`（等待未回答超时）、`APP_APPROVAL_UNAVAILABLE`（无可用审批者或委派任务）、`APP_ACCESS_REVOKED`；审批被外层取消或超时中止时可见 `ASK_ABORTED`（消息为 `ask_user_question was aborted before the user answered`）。`approvalTimeoutMs` 仅在 `ui-cua` 挂载且未被设为 `false` 时生效；未挂载 `cuaInputPreference` 时会等待到外层超时，首次使用说明在同一次调用中被关闭后，后续批准也不设内层超时，因此不能假定默认 30 秒始终生效。
 
 ## 测试
 

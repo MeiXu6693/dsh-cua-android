@@ -357,3 +357,51 @@ test('close aborts in-flight requests and rejects later calls', async () => {
     await server.close()
   }
 })
+
+test('phone_setup_required maps controlled reasons to fixed hints without echoing tool text', async () => {
+  const payloads = {
+    'not-connected': { ok: false, error: 'phone_setup_required', reason: 'not_connected', message: `secret ${AUTH}` },
+    preparing: { ok: false, error: 'phone_setup_required', reason: 'backend_not_ready', message: 'private raw text' },
+    missing: { ok: false, error: 'phone_setup_required', reason: 'phone_screen_missing', message: 'private raw text' },
+    unknown: { ok: false, error: 'phone_setup_required', reason: 'arbitrary-internal-reason', message: 'private raw text' },
+  }
+  let mode = 'not-connected'
+  const server = await startServer(({ parsed, res }) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      jsonrpc: '2.0', id: parsed.id,
+      result: {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify(payloads[mode]) }],
+      },
+    }))
+  })
+  const transport = createDeckTransport({ url: server.url, authorization: AUTH, webHost: WEB_HOST })
+  try {
+    const expectedHints = {
+      'not-connected': /尚未连接/,
+      preparing: /正在准备中/,
+      missing: /暂时没有可用窗口/,
+      unknown: /尚未就绪/,
+    }
+    for (const [key, hint] of Object.entries(expectedHints)) {
+      mode = key
+      await assert.rejects(transport.call('phone_list_elements', {}, binding), error => {
+        assert.equal(error.code, 'phone_setup_required')
+        assert.match(error.message, hint)
+        assert.equal(error.message.includes(AUTH), false)
+        assert.equal(error.message.includes('private raw text'), false)
+        assert.equal(error.message.includes('arbitrary-internal-reason'), false)
+        return true
+      })
+    }
+    mode = 'preparing'
+    await assert.rejects(transport.call('phone_list_elements', {}, binding), error => {
+      assert.equal(error.message, '手机屏正在准备中。稍后只重试只读观察，不要重复启动应用或点击。')
+      return true
+    })
+  } finally {
+    await transport.close()
+    await server.close()
+  }
+})

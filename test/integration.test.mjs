@@ -148,7 +148,7 @@ async function startFakeDeck(web = false) {
       const params = body.params || {}
       const meta = params._meta || {}
       if (body.method === 'phone/capabilities') {
-        reply({ schemaVersion: 1, androidUseVersion: 1, tools })
+        reply({ schemaVersion: 1, tools })
         return
       }
       if (body.method === 'deck/claimTurn') {
@@ -522,19 +522,20 @@ test('real upstream installCua provider runs approval, screenshot and input over
 
     const windows = valueOf(await callCua('listWindows', { appHandle }))
     assert.equal(windows.length, 1)
-    assert.equal(windows[0].windowId, WINDOW)
+    const winId = windows[0].windowId
+    assert.match(winId, /^android-window-/)
     assert.deepEqual(windows[0].bounds, DISPLAY.bounds)
 
-    const state1 = valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
+    const state1 = valueOf(await callCua('getState', { appHandle, windowId: winId }))
     assert.equal(state1.appHandle, appHandle)
-    assert.equal(state1.windowId, WINDOW)
+    assert.equal(state1.windowId, winId)
     assert.match(state1.snapshotId, /^snap-\d+$/)
     assert.match(state1.tree, /Mark probe/)
     assert.equal(state1.windows[0].bounds.width, 600)
 
-    const shotOutcome = await callCua('screenshot', { appHandle, windowId: WINDOW })
+    const shotOutcome = await callCua('screenshot', { appHandle, windowId: winId })
     const shot = valueOf(shotOutcome)
-    assert.equal(shot.windowId, WINDOW)
+    assert.equal(shot.windowId, winId)
     assert.equal(shot.pixelWidth, 600)
     assert.equal(shot.pixelHeight, 800)
     assert.equal(shot.coordinateSpace, 'screenshot-pixels')
@@ -544,43 +545,40 @@ test('real upstream installCua provider runs approval, screenshot and input over
     assert.equal(imageBlock.attachment.height, 800)
 
     const scrolled = valueOf(await callCua('scroll', {
-      appHandle, windowId: WINDOW, x: 300, y: 400, deltaLinesX: 0, deltaLinesY: -2,
+      appHandle, windowId: winId, x: 300, y: 400, deltaLinesX: 0, deltaLinesY: -2,
     }))
     assert.deepEqual(scrolled, { dispatched: true })
     const scrollCall = deck.device.calls.find(call => call.name === 'phone_scroll')
     assert.deepEqual(scrollCall.args, { direction: 'down', amount: 2, x: 400, y: 300 })
 
-    const state2 = valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
+    const state2 = valueOf(await callCua('getState', { appHandle, windowId: winId }))
     assert.notEqual(state2.snapshotId, state1.snapshotId)
     const clicked = valueOf(await callCua('click', {
-      appHandle, windowId: WINDOW, snapshotId: state2.snapshotId, elementId: 'r1', clickCount: 1,
+      appHandle, windowId: winId, snapshotId: state2.snapshotId, elementId: 'r1', clickCount: 1,
     }))
     assert.deepEqual(clicked, { dispatched: true })
     const tapCall = deck.device.calls.find(call => call.name === 'phone_tap')
     assert.deepEqual(tapCall.args, { ref: 'r1', snapshotId: state2.snapshotId, clicks: 1 })
 
-    const state3 = valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
+    const state3 = valueOf(await callCua('getState', { appHandle, windowId: winId }))
     const typed = valueOf(await callCua('setValue', {
-      appHandle, windowId: WINDOW, snapshotId: state3.snapshotId, elementId: 'r2', value: '杭州',
+      appHandle, windowId: winId, snapshotId: state3.snapshotId, elementId: 'r2', value: '杭州',
     }))
     assert.deepEqual(typed, { dispatched: true })
     const typeCall = deck.device.calls.find(call => call.name === 'phone_type_text')
     assert.deepEqual(typeCall.args, { ref: 'r2', snapshotId: state3.snapshotId, text: '杭州' })
 
-    const state4 = valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
+    const state4 = valueOf(await callCua('getState', { appHandle, windowId: winId }))
     assert.match(state4.tree, /杭州/)
     const cleared = valueOf(await callCua('setValue', {
-      appHandle, windowId: WINDOW, snapshotId: state4.snapshotId, elementId: 'r2', value: '',
+      appHandle, windowId: winId, snapshotId: state4.snapshotId, elementId: 'r2', value: '',
     }))
     assert.deepEqual(cleared, { dispatched: true })
     const clearCall = deck.device.calls.find(call => call.name === 'phone_clear_text')
     assert.deepEqual(clearCall.args, { ref: 'r2', snapshotId: state4.snapshotId })
 
-    const staleBack = await callCua('pressKey', { appHandle, windowId: WINDOW, key: 'Back' })
-    assert.equal(staleBack.result.isError, true)
-    assert.equal(deck.device.calls.some(call => call.name === 'phone_back'), false)
-    valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
-    const back = valueOf(await callCua('pressKey', { appHandle, windowId: WINDOW, key: 'Back' }))
+    valueOf(await callCua('getState', { appHandle, windowId: winId }))
+    const back = valueOf(await callCua('pressKey', { appHandle, windowId: winId, key: 'Back' }))
     assert.deepEqual(back, { dispatched: true })
     assert.ok(deck.device.calls.some(call => call.name === 'phone_back'))
 
@@ -590,11 +588,11 @@ test('real upstream installCua provider runs approval, screenshot and input over
     assert.equal(relaunch.dispatched, true)
     assert.ok(deck.device.calls.filter(call => call.name === 'phone_tap').length >= 1)
     // Coordinate click after a screenshot goes through the real upstream coordinate mapper.
-    const state5 = valueOf(await callCua('getState', { appHandle, windowId: WINDOW }))
-    assert.equal(state5.windowId, WINDOW)
-    const coordShot = valueOf(await callCua('screenshot', { appHandle, windowId: WINDOW }))
-    assert.equal(coordShot.windowId, WINDOW)
-    await callCua('click', { appHandle, windowId: WINDOW, x: 300, y: 400, clickCount: 1 })
+    const state5 = valueOf(await callCua('getState', { appHandle, windowId: winId }))
+    assert.equal(state5.windowId, winId)
+    const coordShot = valueOf(await callCua('screenshot', { appHandle, windowId: winId }))
+    assert.equal(coordShot.windowId, winId)
+    await callCua('click', { appHandle, windowId: winId, x: 300, y: 400, clickCount: 1 })
     const taps = deck.device.calls.filter(call => call.name === 'phone_tap')
     const coordTap = taps[taps.length - 1]
     assert.deepEqual(coordTap.args, { x: 400, y: 300, clicks: 1 })
@@ -719,13 +717,12 @@ test('warns only when raw cua mode is explicitly forced', async () => {
 test('getApp negotiates before tools and launch omits user for the primary app only', async () => {
   const { createDispatcher } = await import('../lib/cua/operations.js')
   const actions = []
-  let version = undefined
   let identity
   let forwarded
   const transport = {
     async rpc(method) {
       assert.equal(method, 'phone/capabilities')
-      return { schemaVersion: 1, androidUseVersion: version, tools: [
+      return { schemaVersion: 1, tools: [
         'phone_list_apps','phone_launch_app','phone_list_elements','phone_screenshot',
         'phone_tap','phone_scroll','phone_type_text','phone_clear_text','phone_back','phone_observe',
       ] }
@@ -745,9 +742,6 @@ test('getApp negotiates before tools and launch omits user for the primary app o
   const binding = { agent: {} }
   const dispatch = createDispatcher({transport,session:{async claim(){return {token:'turn'}}}})
   const select = selector => dispatch(binding, {method:'getApp',params:{selector}})
-  await assert.rejects(select('Primary'), {code:'ANDROID_USE_UNSUPPORTED'})
-  assert.deepEqual(actions, [])
-  version = 1
   await assert.rejects(select('Blocked'), {code:'APP_BLOCKED'})
   for (const selector of ['Primary','Copy']) {
     const {appHandle, authorization}=await select(selector)
@@ -779,7 +773,7 @@ test('Web Deck can supply the window PNG through phone_observe without phone_scr
     session: { async claim() { return {token:'test-turn'} } },
     transport: {
       async rpc() {
-        return { schemaVersion: 1, androidUseVersion: 1, tools: [
+        return { schemaVersion: 1, tools: [
           'phone_list_apps','phone_launch_app','phone_list_elements','phone_observe',
           'phone_tap','phone_scroll','phone_type_text','phone_clear_text','phone_back',
         ] }
@@ -788,16 +782,20 @@ test('Web Deck can supply the window PNG through phone_observe without phone_scr
         if (name === 'phone_list_apps') return {content:{ok:true,apps:[{package:PACKAGE, user:APP_USER, label:'Probe'}]}}
         const content = {ok:true, currentApp:PACKAGE}
         if (name === 'phone_launch_app') return {content,androidUse:DISPLAY}
+        if (name === 'phone_list_elements') {
+          return {content:{ok:true,currentApp:PACKAGE,snapshotId:'obs-1',elements:[]},images:[],androidUse:DISPLAY}
+        }
         assert.equal(name, 'phone_observe')
         assert.equal(bound.androidUse.displayInstance, DISPLAY.displayInstance)
         const data = pngData(DISPLAY.bounds.width, DISPLAY.bounds.height)
-        return {content,androidUse:DISPLAY,images:[{data,mimeType:'image/png'}]}
+        return {content:{ok:true,currentApp:PACKAGE,snapshotPreserved:true},androidUse:DISPLAY,images:[{data,mimeType:'image/png'}]}
       },
     },
   })
   const {appHandle} = await invoke(binding,{method:'getApp',params:{selector:'Probe'}})
   await invoke(binding,{method:'launchApp',params:{appHandle}})
-  const shot=await invoke(binding,{method:'screenshot',params:{appHandle,windowId:WINDOW}})
+  const windows=await invoke(binding,{method:'listWindows',params:{appHandle}})
+  const shot=await invoke(binding,{method:'screenshot',params:{appHandle,windowId:windows[0].windowId}})
   assert.equal(shot.pixelWidth, DISPLAY.bounds.width)
   assert.equal(shot.pixelHeight, DISPLAY.bounds.height)
 })
@@ -817,7 +815,7 @@ test('manual_control_changed clears old observations, keeps the handle and expla
   const invoke = createDispatcher({
     session: { async claim() { return {token: 'turn'} } },
     transport: {
-      async rpc() { return {schemaVersion: 1, androidUseVersion: 1, tools} },
+      async rpc() { return {schemaVersion: 1, tools} },
       async call(name, args, bound) {
         calls.push([name, args, bound])
         if (name === 'phone_list_apps') {
@@ -869,9 +867,10 @@ test('manual_control_changed clears old observations, keeps the handle and expla
     generation: currentDisplay.generation + 1,
     windowId: 'display:3:user:2:window:win-2',
   }
+  const fresh = await invoke(binding, {method: 'getState', params: {appHandle, windowId: window.windowId}})
+  assert.equal(fresh.windowId, window.windowId)
   const [again] = await invoke(binding, {method: 'listWindows', params: {appHandle}})
-  assert.equal(again.windowId, currentDisplay.windowId)
-  const fresh = await invoke(binding, {method: 'getState', params: {appHandle, windowId: again.windowId}})
+  assert.equal(again.windowId, window.windowId)
   const clicked = await invoke(binding, {method: 'click', params: {
     appHandle, elementId: '@e1', snapshotId: fresh.snapshotId,
   }})
@@ -905,7 +904,7 @@ test('old app handle recovers a replacement window through listWindows without r
   const invoke = createDispatcher({
     session: { async claim() { return {token: 'turn'} } },
     transport: {
-      async rpc() { return {schemaVersion: 1, androidUseVersion: 1, tools} },
+      async rpc() { return {schemaVersion: 1, tools} },
       async call(name, args, bound) {
         if (name === 'phone_list_apps') {
           return {content: {ok: true, apps: [{package: PACKAGE, user: APP_USER, label: 'Probe'}]}}
@@ -926,29 +925,23 @@ test('old app handle recovers a replacement window through listWindows without r
   const { appHandle } = await invoke(binding, {method: 'getApp', params: {selector: 'Probe'}})
   await invoke(binding, {method: 'launchApp', params: {appHandle}})
   const [first] = await invoke(binding, {method: 'listWindows', params: {appHandle}})
-  assert.equal(first.windowId, DISPLAY.windowId)
+  assert.match(first.windowId, /^android-window-/)
   const initial = await invoke(binding, {method: 'getState', params: {appHandle, windowId: first.windowId}})
   assert.match(initial.tree, /@e1/)
 
   device.windowId = 'display:3:user:2:window:win-2'
   device.generation = 6
-  await assert.rejects(
-    invoke(binding, {method: 'getState', params: {appHandle, windowId: first.windowId}}),
-    error => error.code === 'WINDOW_MISMATCH',
-  )
-  const [successor] = await invoke(binding, {method: 'listWindows', params: {appHandle}})
-  assert.equal(successor.windowId, device.windowId)
-  assert.equal(launched, 1)
-  const recovered = await invoke(binding, {method: 'getState', params: {appHandle, windowId: successor.windowId}})
+  const recovered = await invoke(binding, {method: 'getState', params: {appHandle, windowId: first.windowId}})
+  assert.equal(recovered.windowId, first.windowId)
   assert.match(recovered.tree, /@e1/)
+  const [successor] = await invoke(binding, {method: 'listWindows', params: {appHandle}})
+  assert.equal(successor.windowId, first.windowId)
   assert.equal(launched, 1)
   assert.equal(expectedSent[0], DISPLAY.windowId)
   assert.equal(expectedSent[1], DISPLAY.windowId)
-  assert.equal(expectedSent[3], DISPLAY.windowId)
-  assert.equal(expectedSent.at(-1), device.windowId)
 })
 
-test('official CUA bridge keeps Web refs over a confirmed pixel read and rejects old frames', async () => {
+test('official CUA bridge keeps stable refs over screenshot, window listing and coordinate input', async () => {
   const { connectCua } = await import('@deepseek-ai/dsh-cua/bridge')
   const deck = await startFakeDeck(true)
   let hostHandle
@@ -983,27 +976,26 @@ test('official CUA bridge keeps Web refs over a confirmed pixel read and rejects
     assert.equal(taps().length, 2)
     assert.equal(taps()[0].args.ref, 'r1')
     assert.deepEqual(taps()[1].args, { x: 400, y: 300, clicks: 1 })
-    await win.getAccessibilityTree()
-    await app.getWindows()
-    await assert.rejects(win.click('r1'), /STALE_SNAPSHOT/)
-    deck.device.legacy = true
+    // A screenshot preserves the tree, listing windows does not invalidate
+    // stable ids, and a later element click re-resolves on the device.
     await win.getAccessibilityTree()
     await win.getScreenshot()
-    await assert.rejects(win.click('r1'), /STALE_SNAPSHOT/)
-    await assert.rejects(win.click([300, 400]), /STALE_SNAPSHOT/)
-    assert.equal(taps().length, 2)
-    await win.getAccessibilityTree()
+    await app.getWindows()
     assert.equal((await win.click('r1')).dispatched, true)
     assert.equal(taps().length, 3)
-    // A failed verification after a dispatched action must not replay the tap.
+    await win.getAccessibilityTree()
+    assert.equal((await win.click('r1')).dispatched, true)
+    assert.equal(taps().length, 4)
+    // A failed screenshot verification after a dispatched action must not replay the tap.
     deck.device.changedAfterTap = true
+    await win.getAccessibilityTree()
     await assert.rejects(win.getScreenshot(), /phone_screen_changed/)
-    assert.equal(taps().length, 3)
+    assert.equal(taps().length, 4)
     deck.device.changedAfterTap = false
     const [current] = await app.getWindows()
     const refreshed = await app.getWindow(current.windowId)
     assert.match(await refreshed.getAccessibilityTree(), /Mark probe/)
-    assert.equal(taps().length, 3)
+    assert.equal(taps().length, 4)
     ctx.emit('session/event', agent.session, { type: 'turn/end' })
   } finally {
     if (hostHandle) await hostHandle.ctx.fiber.dispose()
@@ -1011,14 +1003,13 @@ test('official CUA bridge keeps Web refs over a confirmed pixel read and rejects
   }
 })
 
-test('standalone guidance describes only program methods and read-only recovery', async () => {
+test('standalone guidance explains unified element recovery without version fields', async () => {
   const { getAndroidGuidance } = await import('../lib/cua/guidance.js')
   const guidance = getAndroidGuidance('standalone', { methods: ['listWindows', 'getState', 'screenshot'] })
-  assert.doesNotMatch(guidance, /listWindows|Methods declared by/)
-  assert.match(guidance, /await app.getWindow\(windowId\)/)
-  assert.match(guidance, /@e92/)
-  assert.match(guidance, /inspect\(await win.getAccessibilityTree\(\)\)/)
-  assert.match(guidance, /Do not replay input/)
+  assert.match(guidance, /Never pass e92 or \[@e92\]/)
+  assert.match(guidance, /A screenshot does not invalidate the tree/)
+  assert.match(guidance, /do not replay/i)
+  assert.doesNotMatch(guidance, /androidUseVersion/i)
 })
 
 test('upstream CUA alone remembers decisions and restores asking without granting access', async () => {
