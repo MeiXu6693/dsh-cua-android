@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createDispatcher } from '../lib/cua/operations.js'
+
+const PACKAGE = 'com.example.dynamic'
+const TOOLS = [
+  'phone_list_apps', 'phone_launch_app', 'phone_list_elements', 'phone_observe',
+  'phone_tap', 'phone_scroll', 'phone_type_text', 'phone_clear_text', 'phone_back',
+]
+const PNG_2X2 = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAC0lEQVR4nGNgQAYAAA4AAamRc7EAAAAASUVORK5CYII='
+
+function metadata(overrides = {}) {
+  return {
+    package: PACKAGE, user: 0, displayId: 2, displayInstance: 'display:2:gen:1',
+    generation: 1, windowId: 'win-1', displayWidth: 1080, displayHeight: 2400,
+    bounds: { x: 0, y: 0, width: 1080, height: 2400 }, ...overrides,
+  }
+}
+
+function observation(snapshotId, overrides = {}) {
+  return {
+    ok: true,
+    currentApp: PACKAGE,
+    snapshotId,
+    screenChangedDuringRead: true,
+    elements: [
+      { elementId: '@e51', ref: '@e51', role: 'button', name: 'Check in', clickable: true },
+      { elementId: '@e52', ref: '@e52', role: 'text', name: 'Input', editable: true },
+      { elementId: '@e53', ref: '@e53', role: 'button', name: '', clickable: true, center: { x: 540, y: 920 } },
+    ],
+    truncated: false,
+    ...overrides,
+  }
+}
+
+function createTransport(state) {
+  return {
+    async rpc(method) {
+      assert.equal(method, 'phone/capabilities')
+      return state.capabilities
+    },
+    async call(name, args, binding) {
+      state.calls.push({ name, args, binding })
+      if (state.fail && state.failName === name) return { content: { ok: false, error: state.fail } }
+      if (name === 'phone_list_apps') {
+        return { content: { ok: true, apps: [
+          { package: PACKAGE, user: 0, label: 'Dynamic', cuaIdentity: { id: 'a'.repeat(64), persistable: true } },
+        ] } }
+      }
+      if (name === 'phone_launch_app') {
+        return { content: { ok: true, currentApp: PACKAGE, dispatched: true }, androidUse: metadata() }
+      }
+      if (name === 'phone_list_elements') {
+        state.snapshot += 1
+        if (state.rootless) {
+          return { content: {
+            ok: true, currentApp: PACKAGE, snapshotId: `r${state.snapshot}`,
+            readable: false, rootless: true, elements: [], viewport: { width: 2, height: 2 },
+          }, images: [], androidUse: state.meta ?? metadata() }
+        }
+        return { content: observation(`p${state.snapshot}`), images: [], androidUse: state.meta ?? metadata() }
+      }
+      if (name === 'phone_observe') {
+        const meta = state.meta ?? metadata()
+        return {
+          content: { ok: true, currentApp: PACKAGE, snapshotPreserved: true, width: meta.bounds.width, height: meta.bounds.height },
+          images: [{ mimeType: 'image/png', data: PNG_2X2 }],
+          androidUse: meta,
+        }
+      }
+      if (name === 'phone_tap') return { content: { ok: true, dispatched: true }, androidUse: metadata() }
+      throw new Error(`unexpected tool ${name}`)
+    },
+  }
+}
+
+async function setup(options = {}) {
+  const state = {
+    capabilities: { schemaVersion: 1, androidUseVersion: options.version ?? 3, tools: TOOLS },
+    snapshot: 0, calls: [], fail: null, failName: null, rootless: false,
+    meta: options.meta,
+  }
+  const transport = createTransport(state)
+  const dispatch = createDispatcher({ transport, session: { async claim() { return { token: 'turn-1' } } } })
+  const binding = { agent: { session: { id: 's' } }, sessionId: 's' }
+  const app = await dispatch(binding, { method: 'getApp', params: { selector: PACKAGE } })
+  await dispatch(binding, { method: 'launchApp', params: { appHandle: app.appHandle } })
+  const windows = await dispatch(binding, { method: 'listWindows', params: { appHandle: app.appHandle } })
+  assert.equal(windows.length, 1)
+  return { state, dispatch, binding, app, windowId: windows[0].windowId }
+}
+
+test('capabilities below v3 are rejected before any device tool call', async () => {
+  const state = { capabilities: { schemaVersion: 1, androidUseVersion: 2, tools: TOOLS }, calls: [] }
+  const dispatch = createDispatcher({ transport: createTransport(state), session: { async claim() { return { token: 'turn-1' } } } })
+  await assert.rejects(
+    dispatch({ agent: {} }, { method: 'getApp', params: { selector: PACKAGE } }),
+    error => error.code === 'ANDROID_USE_UNSUPPORTED' && /Android Use v3/.test(error.message),
+  )
+  assert.deepEqual(state.calls, [])
+})
+
+test('v3 observation passes stable refs through and tolerates dynamic reads', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  const caps = await dispatch(binding, { method: 'getCapabilities', params: {} })
+  assert.equal(caps.androidUseVersion, 3)
+  const first = await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
+  const second = await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
+  assert.equal(first.snapshotId, 'p1')
+  assert.equal(second.snapshotId, 'p2')
+  assert.doesNotMatch(second.tree, /Content changed while reading/)
+  assert.match(second.tree, /Check in/)
+
+  // Model ref is forwarded as an identity; an older snapshotId is allowed
+  // because the device resolves it against a fresh screen.
+  const dispatched = await dispatch(binding, {
+    method: 'click', params: { appHandle: app.appHandle, elementId: '@e51', snapshotId: first.snapshotId },
+  })
+  assert.deepEqual(dispatched, { dispatched: true })
+  const tap = state.calls.filter(call => call.name === 'phone_tap').at(-1)
+  assert.deepEqual(tap.args, { ref: '@e51', snapshotId: 'p1', clicks: 1 })
+  assert.equal(tap.binding.cuaApplicationId, 'a'.repeat(64))
+})
+
+test('same logical window survives same-app native window replacement', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
+  state.meta = metadata({ windowId: 'win-2', generation: 2 })
+  const next = await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
+  assert.equal(next.windowId, windowId)
+  assert.equal(next.snapshotId, 'p2')
+  // No extra getWindows/listing call is required that would change the logical handle.
+  const windows = await dispatch(binding, { method: 'listWindows', params: { appHandle: app.appHandle } })
+  assert.equal(windows[0].windowId, windowId)
+  assert.equal(state.calls.filter(call => call.name === 'phone_list_elements').length, 2) // two getState calls
+})
+
+test('screenshot preserves the last tree and stable refs', async () => {
+  const small = { displayWidth: 2, displayHeight: 2, bounds: { x: 0, y: 0, width: 2, height: 2 } }
+  const { state, dispatch, binding, app, windowId } = await setup({ meta: metadata(small) })
+  const read = await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
+  const shot = await dispatch(binding, { method: 'screenshot', params: { appHandle: app.appHandle, windowId } })
+  assert.equal(shot.pixelWidth, 2)
+  assert.equal(shot.pixelHeight, 2)
+  const dispatched = await dispatch(binding, {
+    method: 'click', params: { appHandle: app.appHandle, elementId: '@e51', snapshotId: read.snapshotId },
+  })
+  assert.deepEqual(dispatched, { dispatched: true })
+  // screenshot did not issue a second tree read; the tree is still valid.
+  assert.equal(state.calls.filter(call => call.name === 'phone_list_elements').length, 1)
+})
+
+test('rootless verified window returns an empty tree so screenshot fallback remains available', async () => {
+  const small = { displayWidth: 2, displayHeight: 2, bounds: { x: 0, y: 0, width: 2, height: 2 } }
+  const { state, dispatch, binding, app, windowId } = await setup({ meta: metadata(small) })
+  state.rootless = true
+  const read = await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
+  assert.equal(read.tree, '')
+  assert.equal(read.windowId, windowId)
+  const shot = await dispatch(binding, { method: 'screenshot', params: { appHandle: app.appHandle, windowId } })
+  assert.equal(shot.pixelWidth, 2)
+  assert.equal(shot.pixelHeight, 2)
+})
+
+test('transient metadata errors are returned, not retried by the plugin', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  const before = state.calls.filter(call => call.name === 'phone_list_elements').length
+  state.failName = 'phone_list_elements'
+  state.fail = 'phone_metadata_unavailable'
+  await assert.rejects(
+    dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } }),
+    error => error.code === 'phone_metadata_unavailable' && /getState\(\)/.test(error.message),
+  )
+  assert.equal(state.calls.filter(call => call.name === 'phone_list_elements').length, before + 1)
+})
+
+test('ref_expired does not fall back to coordinates or clear the screenshot state', async () => {
+  const small = { displayWidth: 2, displayHeight: 2, bounds: { x: 0, y: 0, width: 2, height: 2 } }
+  const { state, dispatch, binding, app, windowId } = await setup({ meta: metadata(small) })
+  const read = await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
+  await dispatch(binding, { method: 'screenshot', params: { appHandle: app.appHandle, windowId } })
+  state.failName = 'phone_tap'
+  state.fail = 'ref_expired'
+  await assert.rejects(
+    dispatch(binding, { method: 'click', params: { appHandle: app.appHandle, elementId: '@e53', snapshotId: read.snapshotId } }),
+    error => error.code === 'ref_expired' && /Read the state once/.test(error.message) && /do not guess a coordinate/.test(error.message),
+  )
+  assert.equal(state.calls.filter(call => call.name === 'phone_tap').length, 1)
+})
+
+test('phone_screen_changed advice does not require getWindows recovery', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
+  state.failName = 'phone_tap'
+  state.fail = 'phone_screen_changed'
+  await assert.rejects(dispatch(binding, {
+    method: 'click', params: { appHandle: app.appHandle, elementId: '@e51', snapshotId: 'p1' },
+  }), error => error.code === 'phone_screen_changed' && !/getWindows\(\)/.test(error.message))
+})
+
+test('coordinate input after a tree read is accepted', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
+  const result = await dispatch(binding, { method: 'click', params: { appHandle: app.appHandle, x: 100, y: 200 } })
+  assert.deepEqual(result, { dispatched: true })
+  assert.equal(state.calls.filter(call => call.name === 'phone_tap').length, 1)
+})

@@ -194,3 +194,20 @@ test('mapping does not mutate parameters or frame', () => {
   mapInput('scroll', params, frame)
   assert.deepEqual({ params, frame: { ...frame, refs: { ...frame.refs } } }, copy)
 })
+
+test('opaque element ids keep their @ prefix and reject stripped or bracketed variants', () => {
+  const prefixed = {
+    ...frame,
+    refs: { '@e92': '@e92', '@e1': '@e1' },
+  }
+  assert.deepEqual(mapInput('click', {
+    windowId: 'win-1', elementId: '@e92', snapshotId: 'snap-1',
+  }, prefixed), {
+    name: 'phone_tap', arguments: { ref: '@e92', snapshotId: 'snap-1', clicks: 1 },
+  })
+  for (const bad of ['e92', '[@e92]', '@@e92', ' @e92', '@e92 ']) {
+    rejectsWith(() => mapInput('click', {
+      windowId: 'win-1', elementId: bad, snapshotId: 'snap-1',
+    }, prefixed), 'STALE_REFERENCE')
+  }
+})

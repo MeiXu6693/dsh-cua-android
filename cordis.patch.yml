@@ -1,3 +1,4 @@
 - insert:
     - id: dsh-cua-android
       name: dsh-cua-android
+      inject: [cuaEnabled, deckPhoneBridge]

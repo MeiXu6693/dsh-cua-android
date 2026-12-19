@@ -10,6 +10,7 @@
   "main": "./lib/index.js",
   "exports": {
     ".": "./lib/index.js",
+    "./transport": "./lib/transport.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
   },

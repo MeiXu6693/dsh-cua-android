@@ -422,3 +422,123 @@ test('saved binding cannot re-enable a noninteractive turn', async () => {
   assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 1)
   await manager.dispose()
 })
+
+test('turn lifecycle: only a real user prompt authorizes the current turn; context injections neither grant nor revoke', async () => {
+  const bus = eventBus()
+  const transport = fakeTransport()
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  try {
+    const agent = agentFor('context-kinds')
+    const binding = manager.bindingFor(agent)
+    const emit = (type, data) => bus.emit('session/event', agent.session, { type, data })
+    const message = kind => emit('user/message', { source: { kind } })
+    const contextKinds = [
+      'runtime-context', 'skill-catalog', 'ptc-mode', 'time-context',
+      'cordis-host-runner', 'user-approval', 'unknown-context',
+    ]
+
+    emit('turn/start', { turn: 1 })
+    for (const kind of contextKinds) {
+      message(kind)
+      await rejectsWith(manager.claim(binding), 'NOT_INTERACTIVE')
+    }
+    assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 0)
+
+    message('user')
+    for (const kind of contextKinds) {
+      message(kind)
+      const claim = await manager.claim(binding)
+      assert.ok(claim.token)
+    }
+    assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 1)
+
+    emit('turn/end', { reason: { kind: 'completed' } })
+    await rejectsWith(manager.claim(binding), 'NOT_INTERACTIVE')
+    emit('turn/start', { turn: 2 })
+    for (const kind of contextKinds) message(kind)
+    await rejectsWith(manager.claim(binding), 'NOT_INTERACTIVE')
+    message('user')
+    const next = await manager.claim(binding)
+    assert.ok(next.token)
+    assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 2)
+  } finally {
+    await manager.dispose()
+  }
+})
+
+test('independent schedule, auto-resume, task and subagent turns cannot authorize Android use', async () => {
+  const bus = eventBus()
+  const transport = fakeTransport()
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  try {
+    for (const [index, kind] of ['schedule', 'session-auto-resume', 'task', 'subagent'].entries()) {
+      const agent = agentFor(`independent-${index}`)
+      const binding = manager.bindingFor(agent)
+      bus.emit('session/event', agent.session, { type: 'turn/start', data: { turn: 1 } })
+      bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind } } })
+      await rejectsWith(manager.claim(binding), 'NOT_INTERACTIVE')
+      bus.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    }
+    assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 0)
+
+    const sub = agentFor('subagent-origin', { header: { origin: 'subagent' } })
+    bus.emit('session/event', sub.session, { type: 'turn/start', data: { turn: 1 } })
+    bus.emit('session/event', sub.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    await rejectsWith(manager.claim({
+      agent: sub, sessionId: 'subagent-origin', hostId: WEB_HOST, cwd: '/work/project',
+    }), 'FORBIDDEN_ORIGIN')
+    assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 0)
+  } finally {
+    await manager.dispose()
+  }
+})
+
+test('turn/start resets the lease and stale asynchronous claim waits cannot inherit a new turn', async () => {
+  const bus = eventBus()
+  const events = []
+  const barrier = deferred()
+  const transport = fakeTransport({
+    async rpc(method) {
+      events.push(method)
+      if (method === 'deck/releaseTurn') await barrier.promise
+      if (method === 'deck/claimTurn') return { isError: false }
+      return {}
+    },
+  })
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  try {
+    const handler = bus.listeners.get('tools/execute').values().next().value
+    const agent = agentFor('stale-turn')
+    bus.emit('session/event', agent.session, { type: 'turn/start', data: { turn: 1 } })
+    bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    let binding
+    await handler({ agent }, () => { binding = manager.current() })
+    const first = await manager.claim(binding)
+    const firstSignal = manager.signal(binding)
+    assert.ok(firstSignal)
+
+    // A new turn boundary releases the previous lease and aborts its signal.
+    bus.emit('session/event', agent.session, { type: 'turn/start', data: { turn: 2 } })
+    assert.equal(firstSignal.aborted, true)
+    await rejectsWith(manager.claim(binding), 'NOT_INTERACTIVE')
+
+    // A claim for turn 2 starts waiting for turn 1's release fence, then turn 2
+    // ends and turn 3 gets its own real user prompt before the fence resolves.
+    bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    const staleWait = manager.claim(binding)
+    bus.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    bus.emit('session/event', agent.session, { type: 'turn/start', data: { turn: 3 } })
+    bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    barrier.resolve()
+    await rejectsWith(staleWait, 'NOT_INTERACTIVE')
+    assert.equal(events.filter(method => method === 'deck/claimTurn').length, 1)
+
+    // Only a fresh claim for the current turn may use the new authorization.
+    const fresh = await manager.claim(binding)
+    assert.notEqual(fresh.token, first.token)
+    assert.equal(events.filter(method => method === 'deck/claimTurn').length, 2)
+  } finally {
+    barrier.resolve()
+    await manager.dispose()
+  }
+})
