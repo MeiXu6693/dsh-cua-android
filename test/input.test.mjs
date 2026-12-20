@@ -23,7 +23,7 @@ test('toDeckPoint adds window offset and converts to the 0..999 grid once', () =
   assert.deepEqual(toDeckPoint({ x: 0, y: 0 }, frame), { x: 100, y: 100 })
   assert.deepEqual(toDeckPoint({ x: 300, y: 400 }, frame), { x: 400, y: 300 })
   assert.deepEqual(toDeckPoint({ x: 599, y: 799 }, frame), { x: 699, y: 499 })
-  assert.deepEqual(toDeckPoint({ x: 599.9, y: 799.9 }, frame), { x: 700, y: 500 })
+  assert.deepEqual(toDeckPoint({ x: 599.9, y: 799.9 }, frame), { x: 699, y: 499 })
   assert.deepEqual(toDeckPoint({ x: 0.5, y: 0.5 }, frame), { x: 101, y: 100 })
 })
 
@@ -210,4 +210,23 @@ test('opaque element ids keep their @ prefix and reject stripped or bracketed va
       windowId: 'win-1', elementId: bad, snapshotId: 'snap-1',
     }, prefixed), 'STALE_REFERENCE')
   }
+})
+
+test('fractional pixel edges round trip to a pixel in the same Android window', () => {
+  for (const [width, height] of [[1080, 2400], [320, 480], [1000, 2000]]) {
+    for (const offset of [0, 1, 57]) {
+      const bounds = { x: offset, y: offset, width: width - offset * 2, height: height - offset * 2 }
+      const f = { displayWidth: width, displayHeight: height, bounds }
+      for (const ratio of [0, 0.5, 0.999999]) {
+        const p = toDeckPoint({ x: bounds.width * ratio, y: bounds.height * ratio }, f)
+        const x = Math.round(p.x * (width - 1) / 999)
+        const y = Math.round(p.y * (height - 1) / 999)
+        assert.ok(x >= bounds.x && x < bounds.x + bounds.width)
+        assert.ok(y >= bounds.y && y < bounds.y + bounds.height)
+      }
+    }
+  }
+  rejectsWith(() => toDeckPoint({ x: 0, y: 0 }, {
+    displayWidth: 3000, displayHeight: 3000, bounds: { x: 1, y: 1, width: 1, height: 1 },
+  }), 'OUT_OF_BOUNDS')
 })

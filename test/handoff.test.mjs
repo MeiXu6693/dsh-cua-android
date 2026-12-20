@@ -110,6 +110,7 @@ test('registerHandoff registers only mcp__deck_phone__hand_to_user and reuses le
   const callRpc = rpcCalls.find(call => call.method === 'tools/call')
   assert.equal(callRpc.bound.toolScope, 'user')
   assert.equal(callRpc.params.name, 'hand_to_user')
+  assert.equal(callRpc.params._meta.turnToken, 'tok-1')
   assert.deepEqual(callRpc.params.arguments, { text: 'please tap' })
   assert.match(callRpc.params._meta.callId, /^[0-9a-f-]{36}$/)
   assert.equal(callRpc.signal.aborted, false)
@@ -323,4 +324,51 @@ test('handoff joins the turn signal and tracks its waiting request', async () =>
   turn.abort()
   await rejectsWith(pending, 'CANCELLED')
   assert.equal(rpcSignal.aborted, true)
+})
+
+test('a listing returned after disposal cannot install a tool in the next host', async () => {
+  const parent = new AbortController()
+  const listed = deferred()
+  const received = deferred()
+  const ctx = fakeCtx()
+  const installing = registerHandoff(ctx, {
+    session: { current: () => binding, async claim() { throw new Error('unexpected claim') } },
+    transport: { rpc() { received.resolve(); return listed.promise } },
+    createToolDefinition, signal: parent.signal,
+  })
+  await received.promise
+  parent.abort()
+  listed.resolve({ tools: [tool] })
+  await rejectsWith(installing, 'CANCELLED')
+  assert.deepEqual(ctx.registered, [])
+})
+
+test('execution for another agent cannot use the ambient phone session', async () => {
+  const ctx = fakeCtx()
+  let claims = 0
+  const handle = await registerHandoff(ctx, {
+    session: { current: () => binding, async claim() { claims++ } },
+    transport: { async rpc() { throw new Error('unexpected RPC') } }, tool, createToolDefinition,
+  })
+  await rejectsWith(handle.definition.call({}, {
+    agent: { session: { id: 'other' } }, callId: 'foreign',
+  }), 'FORBIDDEN_CONTEXT')
+  assert.equal(claims, 0)
+  handle.dispose()
+})
+
+test('completed requests do not retain cancellation listeners on the host signal', async () => {
+  const { getEventListeners } = await import('node:events')
+  const host = new AbortController()
+  const ctx = fakeCtx()
+  const handle = await registerHandoff(ctx, {
+    session: { current: () => binding, async claim() { return { token: 'claim' } } },
+    transport: { async rpc() { return { isError: false, content: [] } } },
+    tool, createToolDefinition, signal: host.signal,
+  })
+  for (let i = 0; i < 15; i++) {
+    await handle.definition.call({}, { agent: binding.agent, callId: 'call-' + i })
+  }
+  assert.equal(getEventListeners(host.signal, 'abort').length, 0)
+  handle.dispose()
 })
