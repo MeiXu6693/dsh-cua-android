@@ -127,6 +127,7 @@ async function startWebDeck(options = {}) {
     ...DISPLAY,
     bounds: { ...DISPLAY.bounds },
     launched: false,
+    launchWindowReady: true,
     page: options.page ?? 'popup',
     snapshot: 0,
     taps: 0,
@@ -249,6 +250,11 @@ async function startWebDeck(options = {}) {
         }
         device.launches += 1
         device.launched = true
+        if (options.loseLaunchReplyOnce === true && device.launches === 1) {
+          device.launchWindowReady = false
+          return fail('phone_execution_unconfirmed')
+        }
+        device.launchWindowReady = true
         if (options.loseLaunchReply) return fail('phone_execution_unconfirmed')
         return reply(toolResult({ ok: true, currentApp: device.package, dispatched: true }, {
           androidUse: metadataOf(device),
@@ -256,6 +262,7 @@ async function startWebDeck(options = {}) {
       }
       if (name === 'phone_list_elements') {
         if (!device.launched) return fail('no_app_open')
+        if (!device.launchWindowReady) return fail('phone_app_not_ready')
         if (expected) {
           const targetError = requiresMetadataError(device, expected)
           if (targetError) return fail(targetError)
@@ -594,6 +601,23 @@ test('PTC can recover a lost launch reply through getApp without launching twice
     assert.deepEqual(await win.click('@e92'), { dispatched: true })
     assert.equal(deck.device.launches, 1)
     assert.equal(deck.device.taps, 1)
+  } finally {
+    await bridge.close()
+  }
+})
+
+test('PTC recovers a lost launch reply when no window appeared', async () => {
+  const deck = await startWebDeck({ loseLaunchReplyOnce: true })
+  const bridge = createBridge(deck)
+  try {
+    const { cua } = bridge
+    const [found] = await cua.findApps('Probe')
+    await assert.rejects(cua.getApp(found.id), { code: 'phone_execution_unconfirmed' })
+    const app = await cua.getApp(found.id)
+    const [window] = await app.getWindows()
+    const win = await app.getWindow(window.windowId)
+    assert.equal(deck.device.launches, 2)
+    assert.match(await win.getAccessibilityTree(), /Close popup/)
   } finally {
     await bridge.close()
   }
