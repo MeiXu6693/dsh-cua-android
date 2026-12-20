@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { crc32, deflateSync } from 'node:zlib'
 import { connectCua } from '@deepseek-ai/dsh-cua/bridge'
+import { CAPABILITIES } from '../lib/cua/provider.js'
 import { createDispatcher } from '../lib/cua/operations.js'
 import { createDeckTransport } from '../lib/transport.js'
 
@@ -23,19 +24,6 @@ const DISPLAY = {
   displayHeight: 2000,
   bounds: { x: 100, y: 200, width: 600, height: 800 },
 }
-const CAPABILITIES = Object.freeze({
-  platform: 'android',
-  methods: Object.freeze([
-    'getCapabilities', 'listApps', 'findApps', 'getApp', 'launchApp', 'listWindows',
-    'getState', 'screenshot', 'click', 'scroll', 'setValue', 'pressKey',
-  ]),
-  appLevelAccessibility: false,
-  systemInput: false,
-  keyboard: Object.freeze(['window']),
-  browser: false,
-  coordinateSpace: 'screenshot-pixels',
-})
-
 function pngData(width, height) {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
   const chunk = (type, data) => {
@@ -248,6 +236,9 @@ async function startWebDeck(options = {}) {
               { package: PACKAGE, label: 'Probe', user: 10 },
             ]
           : [{ package: PACKAGE, label: 'Probe', user: APP_USER }]
+        for (const app of apps) {
+          app.cuaIdentity = { id: createHash('sha256').update(app.package + '/' + app.user).digest('hex'), persistable: false }
+        }
         return reply(toolResult({ ok: true, apps }))
       }
       if (name === 'phone_launch_app') {
@@ -258,7 +249,8 @@ async function startWebDeck(options = {}) {
         }
         device.launches += 1
         device.launched = true
-        return reply(toolResult({ ok: true, currentApp: device.package, launched: true }, {
+        if (options.loseLaunchReply) return fail('phone_execution_unconfirmed')
+        return reply(toolResult({ ok: true, currentApp: device.package, dispatched: true }, {
           androidUse: metadataOf(device),
         }))
       }
@@ -580,5 +572,29 @@ test('PTC bridge stops on denied authorization, ambiguous app and cross-app meta
     assert.equal(cross.device.taps, taps)
   } finally {
     await crossBridge.close()
+  }
+})
+
+test('PTC can recover a lost launch reply through getApp without launching twice or arming input', async () => {
+  const deck = await startWebDeck({ loseLaunchReply: true })
+  const bridge = createBridge(deck)
+  try {
+    const { cua } = bridge
+    const [found] = await cua.findApps('Probe')
+    await assert.rejects(cua.getApp(found.id), { code: 'phone_execution_unconfirmed' })
+    assert.equal(deck.device.elementsCalls, 0)
+    const app = await cua.getApp(found.id)
+    const [window] = await app.getWindows()
+    const win = await app.getWindow(window.windowId)
+    assert.equal(deck.device.launches, 1)
+    assert.equal(deck.device.elementsCalls, 1)
+    await assert.rejects(win.click([12, 16]), { code: 'NEEDS_OBSERVATION' })
+    assert.equal(deck.device.taps, 0)
+    assert.match(await win.getAccessibilityTree(), /Close popup/)
+    assert.deepEqual(await win.click('@e92'), { dispatched: true })
+    assert.equal(deck.device.launches, 1)
+    assert.equal(deck.device.taps, 1)
+  } finally {
+    await bridge.close()
   }
 })

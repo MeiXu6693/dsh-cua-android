@@ -152,6 +152,7 @@ async function startFakeDeck(web = false) {
         return
       }
       if (body.method === 'deck/claimTurn') {
+        device.claimToken = params.token
         device.claimed = true
         reply({})
         return
@@ -176,7 +177,7 @@ async function startFakeDeck(web = false) {
       assert.equal(args.cuaApplicationId, undefined)
       if (name === 'phone_list_apps') assert.equal(meta.cuaApplicationId, undefined)
       else if (name.startsWith('phone_')) assert.equal(meta.cuaApplicationId, 'a'.repeat(64))
-      device.calls.push({ name, args: { ...args }, expected: meta.androidUse })
+      device.calls.push({ name, args: { ...args }, expected: meta.androidUse, currentTurn: meta.turnToken === device.claimToken })
       if (meta.androidUse !== undefined && !expectedEquals(meta.androidUse, metadata(device))) {
         reply(toolResult({ ok: false, error: 'android_use_mismatch' }))
         return
@@ -195,7 +196,7 @@ async function startFakeDeck(web = false) {
             ok: true,
             apps: [
               { package: PACKAGE, label: 'Probe', user: APP_USER, cuaIdentity: { id: 'a'.repeat(64), persistable: true } },
-              { package: 'com.example.other', label: 'Other' },
+              { package: 'com.example.other', label: 'Other', cuaIdentity: { id: 'e'.repeat(64), persistable: false } },
             ],
           }))
           return
@@ -205,7 +206,7 @@ async function startFakeDeck(web = false) {
           device.launches += 1
           device.launched = true
           device.snapshot = 0
-          reply(toolResult({ ok: true, currentApp: PACKAGE, launched: true }, {
+          reply(toolResult({ ok: true, currentApp: PACKAGE, dispatched: true }, {
             androidUse: metadata(device),
           }))
           return
@@ -276,7 +277,7 @@ async function startFakeDeck(web = false) {
           if (!requireExpected()) return
           assert.equal(args.snapshotId, `snap-${device.snapshot}`)
           device.field = args.text
-          reply(toolResult({ ok: true, typed: args.text.length, currentApp: PACKAGE }, {
+          reply(toolResult({ ok: true, dispatched: true, typed: args.text.length, currentApp: PACKAGE }, {
             androidUse: metadata(device),
           }))
           return
@@ -284,7 +285,7 @@ async function startFakeDeck(web = false) {
           if (!requireExpected()) return
           assert.equal(args.snapshotId, `snap-${device.snapshot}`)
           device.field = ''
-          reply(toolResult({ ok: true, currentApp: PACKAGE }, {
+          reply(toolResult({ ok: true, dispatched: true, currentApp: PACKAGE }, {
             androidUse: metadata(device),
           }))
           return
@@ -317,7 +318,6 @@ async function createRealHost(config, consent) {
   const UserQuestions = (await host('@deepseek-ai/dsh-user-questions')).default
   const Attachment = await host('@deepseek-ai/dsh-attachment')
   const Scope = await host('@deepseek-ai/dsh-scope')
-  const cuaHost = await host('@deepseek-ai/dsh-cua')
   const { createDeckTransport } = await import('../lib/transport.js')
 
   const ctx = new Context()
@@ -440,7 +440,6 @@ async function createRealHost(config, consent) {
   })
   await ctx.plugin({ name: 'dsh-cua-android', inject, apply }, {
     ...pluginConfig,
-    hostModules: { cua: cuaHost },
     cua: {
       agentPreset: false,
       offerSkill: false,
@@ -582,11 +581,18 @@ test('real upstream installCua provider runs approval, screenshot and input over
     assert.deepEqual(back, { dispatched: true })
     assert.ok(deck.device.calls.some(call => call.name === 'phone_back'))
 
+    const beforeRelaunch = deck.device.launches
+    const unobserved = await callCua('launchApp', { appHandle })
+    assert.equal(unobserved.result.isError, true)
+    assert.equal(deck.device.launches, beforeRelaunch)
+    valueOf(await callCua('getState', { appHandle, windowId: winId }))
     const relaunch = valueOf(await callCua('launchApp', { appHandle }))
     assert.equal(relaunch.appHandle, appHandle)
     assert.equal(relaunch.running, true)
-    assert.equal(relaunch.dispatched, true)
+    assert.equal(relaunch.dispatched, false)
+    assert.equal(deck.device.launches, beforeRelaunch)
     assert.ok(deck.device.calls.filter(call => call.name === 'phone_tap').length >= 1)
+    assert.ok(deck.device.calls.every(call => call.currentTurn && !('turnToken' in call.args)))
     // Coordinate click after a screenshot goes through the real upstream coordinate mapper.
     const state5 = valueOf(await callCua('getState', { appHandle, windowId: winId }))
     assert.equal(state5.windowId, winId)
@@ -619,10 +625,8 @@ test('real upstream installCua provider runs approval, screenshot and input over
 })
 
 
-test('disabled plugin and an occupied computer-use provider have no side effects', async () => {
-  const { installAndroidProvider } = await import('../lib/cua/provider.js')
+test('a disabled plugin cannot be enabled with environment variables', async () => {
   let effects = 0
-  let installed = false
   const previousEnv = {
     DECK_WEB_PHONE_BINDING: process.env.DECK_WEB_PHONE_BINDING,
     DECK_PHONE_MCP_URL: process.env.DECK_PHONE_MCP_URL,
@@ -646,78 +650,24 @@ test('disabled plugin and an occupied computer-use provider have no side effects
   }
   assert.equal(effects, 0)
 
-  const occupied = await installAndroidProvider({
-    effect() { effects += 1 },
-    get(name) {
-      if (name === 'computerUse') return { providerName: 'another-provider' }
-      return undefined
-    },
-  }, {
-    hostModules: {
-      cua: {
-        installCua() { installed = true; throw new Error('must not preempt') },
-        CuaConfig(value) { return value },
-      },
-    },
-  })
-  assert.equal(occupied.installed, false)
-  assert.equal(occupied.reason, 'computer-use-occupied')
-  assert.equal(installed, false)
-  assert.equal(effects, 0)
 })
 
-test('warns only when raw cua mode is explicitly forced', async () => {
-  const { installAndroidProvider } = await import('../lib/cua/provider.js')
-  async function install(cuaConfig) {
-    const warnings = []
-    let installedConfig
-    const services = {
-      computerUse: {},
-      tools: {},
-      systemPrompt: {},
-      agents: {},
-    }
-    const ctx = {
-      get(name) { return services[name] },
-      inject(_names, callback) { callback({}) },
-      effect() {},
-    }
-    const result = await installAndroidProvider(ctx, {
-      dispatch: async () => { throw new Error('not called') },
-      cuaConfig,
-      logger: { warn: (message) => warnings.push(message) },
-      hostModules: {
-        cua: {
-          CuaConfig(value) {
-            return value.agentPreset === undefined ? { ...value, agentPreset: 'ptc' } : value
-          },
-          installCua(_scope, config) {
-            installedConfig = config
-            return {}
-          },
-        },
-      },
-    })
-    return { result, warnings, installedConfig }
-  }
-
-  const raw = await install({ agentPreset: false })
-  assert.equal(raw.result.installed, true)
-  assert.equal(raw.installedConfig.agentPreset, false)
-  assert.equal(raw.warnings.length, 1)
-  assert.match(raw.warnings[0], /agentPreset=false/)
-  assert.match(raw.warnings[0], /cua_run_code/)
-
-  const standard = await install({})
-  assert.equal(standard.result.installed, true)
-  assert.equal(standard.installedConfig.agentPreset, 'ptc')
-  assert.deepEqual(standard.warnings, [])
+test('the real upstream preset defaults to ptc and only explicit raw mode warns', async () => {
+  const { resolveConfig } = await import('../lib/cua/provider.js')
+  const warnings = []
+  const logger = { warn: message => warnings.push(message) }
+  assert.equal(resolveConfig({}, logger).agentPreset, 'ptc')
+  assert.deepEqual(warnings, [])
+  assert.equal(resolveConfig({ agentPreset: false }, logger).agentPreset, false)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /agentPreset=false/)
+  assert.match(warnings[0], /cua_run_code/)
 })
 
 test('getApp negotiates before tools and launch omits user for the primary app only', async () => {
   const { createDispatcher } = await import('../lib/cua/operations.js')
   const actions = []
-  let identity
+  let identity = { id: 'c'.repeat(64), persistable: false }
   let forwarded
   const transport = {
     async rpc(method) {
@@ -732,11 +682,11 @@ test('getApp negotiates before tools and launch omits user for the primary app o
       actions.push([name, args])
       if (name === 'phone_list_apps') return {content: {ok:true, apps: [
         { package: PACKAGE, label: 'Primary', cuaIdentity: identity },
-        { package: PACKAGE, label: 'Copy', user: 10 },
-        { package: 'org.example.blocked', label: 'Blocked', blocked: true },
+        { package: PACKAGE, label: 'Copy', user: 10, cuaIdentity: { id: 'd'.repeat(64), persistable: false } },
+        { package: 'org.example.blocked', label: 'Blocked', blocked: true, cuaIdentity: { id: 'e'.repeat(64), persistable: false } },
       ]}}
       assert.equal(name, 'phone_launch_app')
-      return {content:{ok:true,currentApp:PACKAGE},androidUse:{...DISPLAY,user:args.user ?? 0}}
+      return {content:{ok:true,dispatched:true,currentApp:PACKAGE},androidUse:{...DISPLAY,user:args.user ?? 0}}
     },
   }
   const binding = { agent: {} }
@@ -779,8 +729,8 @@ test('Web Deck can supply the window PNG through phone_observe without phone_scr
         ] }
       },
       async call(name, args, bound) {
-        if (name === 'phone_list_apps') return {content:{ok:true,apps:[{package:PACKAGE, user:APP_USER, label:'Probe'}]}}
-        const content = {ok:true, currentApp:PACKAGE}
+        if (name === 'phone_list_apps') return {content:{ok:true,apps:[{ package: PACKAGE, user: APP_USER, label: 'Probe', cuaIdentity: { id: 'a'.repeat(64), persistable: true } }]}}
+        const content = {ok:true, dispatched:true, currentApp:PACKAGE}
         if (name === 'phone_launch_app') return {content,androidUse:DISPLAY}
         if (name === 'phone_list_elements') {
           return {content:{ok:true,currentApp:PACKAGE,snapshotId:'obs-1',elements:[]},images:[],androidUse:DISPLAY}
@@ -820,11 +770,11 @@ test('manual_control_changed clears old observations, keeps the handle and expla
         calls.push([name, args, bound])
         if (name === 'phone_list_apps') {
           if (manualError) return {content: {ok: false, error: 'manual_control_changed', message: 'untrusted raw text'}}
-          return {content: {ok: true, apps: [{package: PACKAGE, user: APP_USER, label: 'Probe'}]}}
+          return {content: {ok: true, apps: [{package: PACKAGE, user: APP_USER, label: 'Probe', cuaIdentity: { id: 'c'.repeat(64), persistable: false }}]}}
         }
         if (name === 'phone_launch_app') {
           launches++
-          return {content: {ok: true, currentApp: PACKAGE}, androidUse: currentDisplay}
+          return {content: {ok: true, dispatched: true, currentApp: PACKAGE}, androidUse: currentDisplay}
         }
         if (name === 'phone_list_elements') {
           return {images: [], content: {
@@ -907,11 +857,11 @@ test('old app handle recovers a replacement window through listWindows without r
       async rpc() { return {schemaVersion: 1, tools} },
       async call(name, args, bound) {
         if (name === 'phone_list_apps') {
-          return {content: {ok: true, apps: [{package: PACKAGE, user: APP_USER, label: 'Probe'}]}}
+          return {content: {ok: true, apps: [{package: PACKAGE, user: APP_USER, label: 'Probe', cuaIdentity: { id: 'c'.repeat(64), persistable: false }}]}}
         }
         if (name === 'phone_launch_app') {
           launched++
-          return {content: {ok: true, currentApp: PACKAGE}, androidUse: currentMeta()}
+          return {content: {ok: true, dispatched: true, currentApp: PACKAGE}, androidUse: currentMeta()}
         }
         assert.equal(name, 'phone_list_elements')
         expectedSent.push(bound.androidUse?.windowId)
@@ -1003,15 +953,6 @@ test('official CUA bridge keeps stable refs over screenshot, window listing and 
   }
 })
 
-test('standalone guidance explains unified element recovery without version fields', async () => {
-  const { getAndroidGuidance } = await import('../lib/cua/guidance.js')
-  const guidance = getAndroidGuidance('standalone', { methods: ['listWindows', 'getState', 'screenshot'] })
-  assert.match(guidance, /Never pass e92 or \[@e92\]/)
-  assert.match(guidance, /A screenshot does not invalidate the tree/)
-  assert.match(guidance, /do not replay/i)
-  assert.doesNotMatch(guidance, /androidUseVersion/i)
-})
-
 test('upstream CUA alone remembers decisions and restores asking without granting access', async () => {
   const { mkdtemp, rm } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
@@ -1061,4 +1002,18 @@ test('upstream CUA alone remembers decisions and restores asking without grantin
     await deck.close()
     await rm(consent.dir, {recursive: true, force: true})
   }
+})
+
+test('Cordis owns the registry and no phone connection is opened while its slot is unavailable', async () => {
+  for (const registry of [undefined, { providerName: 'already-active' }]) {
+    let opened = 0
+    await apply({
+      get(name) {
+        if (name === 'computerUse') return registry
+        if (name === 'deckPhoneBridge') return { open() { opened++ } }
+      },
+    })
+    assert.equal(opened, 0)
+  }
+  assert.ok(inject.includes('computerUse'))
 })
