@@ -281,7 +281,7 @@ test('a new turn keeps logical handles, requires a fresh view and negotiates onc
   assert.equal(queries, 2)
 })
 
-test('an unconfirmed launch cannot be retried through getApp or launchApp', async () => {
+test('an unconfirmed launch with no ready window recovers after an observation', async () => {
   const state = { calls: [], snapshot: 0, capabilities: { schemaVersion: 1, tools: TOOLS },
     fail: 'phone_execution_unconfirmed', failName: 'phone_launch_app' }
   const dispatch = createDispatcher({ transport: createTransport(state), session: { async claim() { return { token: 'test-turn' } } } })
@@ -292,11 +292,23 @@ test('an unconfirmed launch cannot be retried through getApp or launchApp', asyn
   state.failName = 'phone_list_elements'
   state.fail = 'phone_app_not_ready'
   const current = await call('getApp', { selector: PACKAGE })
-  await assert.rejects(call('launchApp', current), { code: 'phone_app_not_ready' })
+  assert.equal((await call('launchApp', current)).dispatched, true)
+  assert.equal(state.calls.filter(c => c.name === 'phone_launch_app').length, 2)
+})
+
+test('an unconfirmed launch with a ready window is not relaunched', async () => {
+  const state = { calls: [], snapshot: 0, capabilities: { schemaVersion: 1, tools: TOOLS },
+    fail: 'phone_execution_unconfirmed', failName: 'phone_launch_app' }
+  const dispatch = createDispatcher({ transport: createTransport(state), session: { async claim() { return { token: 'test-turn' } } } })
+  const binding = { agent: {} }
+  const call = (method, params) => dispatch(binding, { method, params })
+  const app = await call('getApp', { selector: PACKAGE })
+  await assert.rejects(call('launchApp', app), { code: state.fail })
   state.fail = null
-  assert.equal(state.calls.filter(c => c.name === 'phone_launch_app').length, 1)
-  await call('getState', current)
+  state.failName = null
+  const current = await call('getApp', { selector: PACKAGE })
   assert.equal((await call('launchApp', current)).dispatched, false)
+  assert.equal(state.calls.filter(c => c.name === 'phone_launch_app').length, 1)
 })
 
 test('screenshot follows a same-app replacement window and retires old tree refs', async () => {
