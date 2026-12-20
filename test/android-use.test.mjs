@@ -347,7 +347,7 @@ test('a device error on one app does not clear another app observation', async (
       if (name === 'phone_list_elements') {
         const pkg = binding.cuaApplicationId === 'b'.repeat(64) ? OTHER : PACKAGE
         snapshot += 1
-        return { content: observation('p' + snapshot, { currentApp: pkg }), androidUse: metadata({ package: pkg }) }
+        return { content: observation('p' + snapshot, { currentApp: pkg }), images: [], androidUse: metadata({ package: pkg }) }
       }
       if (name === 'phone_tap') {
         if (binding.cuaApplicationId === 'a'.repeat(64)) return { content: { ok: false, error: 'phone_screen_changed' } }
