@@ -397,7 +397,7 @@ test('phone_setup_required maps controlled reasons to fixed hints without echoin
     }
     mode = 'preparing'
     await assert.rejects(transport.call('phone_list_elements', {}, binding), error => {
-      assert.equal(error.message, '手机屏正在准备中。稍后只重试只读观察，不要重复启动应用或点击。')
+      assert.equal(error.message, '手机屏正在准备中。已自动等待启动仍未就绪，请稍后再试；不要重复启动应用或点击。')
       return true
     })
   } finally {
