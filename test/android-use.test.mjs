@@ -69,6 +69,9 @@ function createTransport(state) {
         }
       }
       if (name === 'phone_tap') return { content: state.tapReply ?? { ok: true, dispatched: true }, androidUse: metadata() }
+      if (name === 'phone_type_text' || name === 'phone_clear_text') {
+        return { content: { ok: true, dispatched: true }, androidUse: metadata() }
+      }
       throw new Error(`unexpected tool ${name}`)
     },
   }
@@ -296,17 +299,74 @@ test('an unconfirmed launch cannot be retried through getApp or launchApp', asyn
   assert.equal((await call('launchApp', current)).dispatched, false)
 })
 
-test('a screenshot from a replacement window cannot be paired with the old tree', async () => {
+test('screenshot follows a same-app replacement window and retires old tree refs', async () => {
   const small = { displayWidth: 2, displayHeight: 2, bounds: { x: 0, y: 0, width: 2, height: 2 } }
   const { state, dispatch, binding, app, windowId } = await setup({ meta: metadata(small) })
   const target = { appHandle: app.appHandle, windowId }
   const read = await dispatch(binding, { method: 'getState', params: target })
   state.meta = metadata({ ...small, windowId: 'w2', generation: 2 })
-  await assert.rejects(dispatch(binding, { method: 'screenshot', params: target }), { code: 'WINDOW_MISMATCH' })
+  const shot = await dispatch(binding, { method: 'screenshot', params: target })
+  assert.equal(shot.pixelWidth, 2)
+  assert.equal(shot.pixelHeight, 2)
+  // The old page's element reference and snapshot cannot address the new page.
   await assert.rejects(dispatch(binding, { method: 'click',
-    params: { ...target, elementId: '@e51', snapshotId: read.snapshotId } }), { code: 'NEEDS_OBSERVATION' })
+    params: { ...target, elementId: '@e51', snapshotId: read.snapshotId } }), { code: 'STALE_SNAPSHOT' })
+  // The new screenshot is still usable for a coordinate action on the new window.
+  assert.deepEqual(await dispatch(binding, { method: 'click', params: { ...target, x: 1, y: 1 } }),
+    { dispatched: true })
+  assert.equal(state.calls.filter(c => c.name === 'phone_tap').length, 1)
+})
+
+test('element input can continue after a dispatched receipt while coordinates wait for observation', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  const target = { appHandle: app.appHandle, windowId }
+  const { snapshotId } = await dispatch(binding, { method: 'getState', params: target })
+  assert.deepEqual(await dispatch(binding, { method: 'click',
+    params: { ...target, elementId: '@e51', snapshotId } }), { dispatched: true })
+  assert.deepEqual(await dispatch(binding, { method: 'setValue',
+    params: { ...target, elementId: '@e52', snapshotId, value: 'hello' } }), { dispatched: true })
+  assert.equal(state.calls.filter(c => c.name === 'phone_type_text').length, 1)
+  await assert.rejects(dispatch(binding, { method: 'click', params: { ...target, x: 10, y: 12 } }),
+    { code: 'NEEDS_OBSERVATION' })
   await dispatch(binding, { method: 'getState', params: target })
-  assert.equal(state.calls.filter(c => c.name === 'phone_tap').length, 0)
+  assert.deepEqual(await dispatch(binding, { method: 'click', params: { ...target, x: 10, y: 12 } }),
+    { dispatched: true })
+})
+
+test('a device error on one app does not clear another app observation', async () => {
+  const OTHER = 'com.example.other'
+  let snapshot = 0
+  const rows = [
+    { package: PACKAGE, user: 0, label: 'Dynamic', cuaIdentity: { id: 'a'.repeat(64), persistable: true } },
+    { package: OTHER, user: 0, label: 'Other', cuaIdentity: { id: 'b'.repeat(64), persistable: true } },
+  ]
+  const transport = {
+    async rpc() { return { schemaVersion: 1, tools: TOOLS } },
+    async call(name, args, binding) {
+      if (name === 'phone_list_apps') return { content: { ok: true, apps: rows } }
+      if (name === 'phone_list_elements') {
+        const pkg = binding.cuaApplicationId === 'b'.repeat(64) ? OTHER : PACKAGE
+        snapshot += 1
+        return { content: observation('p' + snapshot, { currentApp: pkg }), androidUse: metadata({ package: pkg }) }
+      }
+      if (name === 'phone_tap') {
+        if (binding.cuaApplicationId === 'a'.repeat(64)) return { content: { ok: false, error: 'phone_screen_changed' } }
+        return { content: { ok: true, dispatched: true }, androidUse: metadata({ package: OTHER }) }
+      }
+      throw new Error('unexpected tool ' + name)
+    },
+  }
+  const dispatch = createDispatcher({ transport, session: { async claim() { return { token: 'turn-1' } } } })
+  const binding = { agent: {} }
+  const a = await dispatch(binding, { method: 'getApp', params: { selector: PACKAGE } })
+  const b = await dispatch(binding, { method: 'getApp', params: { selector: OTHER } })
+  const aRead = await dispatch(binding, { method: 'getState', params: { appHandle: a.appHandle } })
+  const bRead = await dispatch(binding, { method: 'getState', params: { appHandle: b.appHandle } })
+  await assert.rejects(dispatch(binding, { method: 'click',
+    params: { appHandle: a.appHandle, elementId: '@e51', snapshotId: aRead.snapshotId } }),
+    { code: 'phone_screen_changed' })
+  assert.deepEqual(await dispatch(binding, { method: 'click',
+    params: { appHandle: b.appHandle, elementId: '@e51', snapshotId: bRead.snapshotId } }), { dispatched: true })
 })
 
 test('new Android display instances require a new application handle', async () => {
