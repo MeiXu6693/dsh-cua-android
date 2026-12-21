@@ -1,0 +1,62 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish (for example v0.1.4 or v0.1.5-dev.1)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve and verify release channel
+        id: channel
+        shell: bash
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$ ]]; then
+            echo "::error::unsupported release tag '$TAG' (expected vX.Y.Z or vX.Y.Z-dev.N)"
+            exit 1
+          fi
+          if [[ "$TAG" == *-dev.* ]]; then
+            branch=dev
+            dist_tag=dev
+            prerelease=true
+          else
+            branch=main
+            dist_tag=latest
+            prerelease=false
+          fi
+          git fetch --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" "+refs/tags/$TAG:refs/tags/$TAG"
+          sha=$(git rev-parse "refs/tags/$TAG^{commit}")
+          if ! git merge-base --is-ancestor "$sha" "refs/remotes/origin/$branch"; then
+            echo "::error::tag $TAG must be on $branch history"
+            exit 1
+          fi
+          echo "dist_tag=$dist_tag" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+      - uses: MeiXu6693/dsh-release-actions/publish-npm@v2
+        with:
+          package: dsh-cua-android
+          tag: ${{ github.event.inputs.tag || github.ref_name }}
+          dist-tag: ${{ steps.channel.outputs.dist_tag }}
+          prerelease: ${{ steps.channel.outputs.prerelease }}
