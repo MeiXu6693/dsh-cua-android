@@ -17,3 +17,10 @@
 ## 修改协议时
 
 支持的方法、输入约束和 Agent 提示分别由 [operations.js](../lib/cua/operations.js)、[input.js](../lib/cua/input.js) 和 [guidance.js](../lib/cua/guidance.js) 定义。设备端的 [PhoneCapabilities](https://github.com/MeiXu6693/dsh-deck/blob/main/core/src/main/kotlin/com/meixu6693/dshdeck/core/harness/PhoneCapabilities.kt) 从实际工具集合生成能力响应。扩展时先核对上游对象接口，再通过[宿主集成](../test/integration.test.mjs)与[对象接口测试](../test/ptc-bridge.test.mjs)覆盖成功、授权失败、取消和不确定结果。
+
+## 错误码与提示
+
+- Deck App 是电话工具错误的唯一来源：错误信封包含 `error`、`agentMessage`、`executed`、`retry`、`handoff` 等字段；`agentMessage` 由 App 的固定错误目录生成，是给模型的唯一可信文案。
+- 插件只转发 `agentMessage`，绝不把工具结果里的原始 `message`、页面文字或其他任意文本透传给模型；未知错误码或旧 App 没有 `agentMessage` 时保留错误码并用通用说明。
+- 插件自身产生的协议/观察错误（如 `STALE_SNAPSHOT`、`NEEDS_OBSERVATION`）仍由插件生成说明；上游 host 负责应用访问和系统输入审批。
+- 能力响应的 `errorCatalogVersion` 对应 App 错误目录版本。
