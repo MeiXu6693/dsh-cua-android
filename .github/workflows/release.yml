@@ -60,3 +60,5 @@ jobs:
           tag: ${{ github.event.inputs.tag || github.ref_name }}
           dist-tag: ${{ steps.channel.outputs.dist_tag }}
           prerelease: ${{ steps.channel.outputs.prerelease }}
+          node-version: "26"
+          install-command: npm ci --ignore-scripts
