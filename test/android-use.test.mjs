@@ -41,7 +41,12 @@ function createTransport(state) {
     },
     async call(name, args, binding) {
       state.calls.push({ name, args, binding })
-      if (state.fail && state.failName === name) return { content: { ok: false, error: state.fail } }
+      if (state.fail && state.failName === name) {
+        return { content: {
+          ok: false, error: state.fail,
+          ...(state.agentMessage ? { agentMessage: state.agentMessage } : {}),
+        } }
+      }
       if (name === 'phone_list_apps') {
         return { content: { ok: true, apps: [
           { package: PACKAGE, user: 0, label: 'Dynamic', cuaIdentity: { id: 'a'.repeat(64), persistable: true } },
@@ -80,7 +85,7 @@ function createTransport(state) {
 async function setup(options = {}) {
   const state = {
     capabilities: { schemaVersion: 1, tools: TOOLS },
-    snapshot: 0, calls: [], fail: null, failName: null, rootless: false,
+    snapshot: 0, calls: [], fail: null, failName: null, agentMessage: null, rootless: false,
     meta: options.meta, tapReply: options.tapReply,
   }
   const transport = createTransport(state)
@@ -171,6 +176,7 @@ test('transient metadata errors are returned, not retried by the plugin', async 
   const before = state.calls.filter(call => call.name === 'phone_list_elements').length
   state.failName = 'phone_list_elements'
   state.fail = 'phone_metadata_unavailable'
+  state.agentMessage = 'The window metadata is unavailable. Read the window with win.getAccessibilityTree() once; do not call getWindows in a loop.'
   await assert.rejects(
     dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } }),
     error => error.code === 'phone_metadata_unavailable' && /getAccessibilityTree/.test(error.message),
@@ -185,6 +191,7 @@ test('ref_expired does not fall back to coordinates or clear the screenshot stat
   await dispatch(binding, { method: 'screenshot', params: { appHandle: app.appHandle, windowId } })
   state.failName = 'phone_tap'
   state.fail = 'ref_expired'
+  state.agentMessage = 'The element is stale. Read the window with win.getAccessibilityTree() once; do not guess a coordinate from the old reference.'
   await assert.rejects(
     dispatch(binding, { method: 'click', params: { appHandle: app.appHandle, elementId: '@e53', snapshotId: read.snapshotId } }),
     error => error.code === 'ref_expired' && /getAccessibilityTree/.test(error.message) && /do not guess a coordinate/.test(error.message),
@@ -197,6 +204,7 @@ test('phone_screen_changed advice does not require getWindows recovery', async (
   await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
   state.failName = 'phone_tap'
   state.fail = 'phone_screen_changed'
+  state.agentMessage = 'The verified target is no longer the authorized foreground. Read win.getAccessibilityTree() once; do not call getWindows in a loop.'
   await assert.rejects(dispatch(binding, {
     method: 'click', params: { appHandle: app.appHandle, elementId: '@e51', snapshotId: 'p1' },
   }), error => error.code === 'phone_screen_changed' && !/getWindows\(\)/.test(error.message))
@@ -208,6 +216,23 @@ test('coordinate input after a tree read is accepted', async () => {
   const result = await dispatch(binding, { method: 'click', params: { appHandle: app.appHandle, x: 100, y: 200 } })
   assert.deepEqual(result, { dispatched: true })
   assert.equal(state.calls.filter(call => call.name === 'phone_tap').length, 1)
+})
+
+test('policy refusal errors expose fixed handoff guidance to the caller', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
+  state.fail = 'approval_unavailable'
+  state.failName = 'phone_tap'
+  state.agentMessage = 'Deck refused this step before execution: the action was NOT executed. Do not retry; call hand_to_user with reason="payment".'
+  await assert.rejects(dispatch(binding, {
+    method: 'click', params: { appHandle: app.appHandle, elementId: '@e51', snapshotId: 'p1' },
+  }), error => {
+    assert.equal(error.code, 'approval_unavailable')
+    assert.match(error.message, /hand_to_user/)
+    assert.match(error.message, /payment/)
+    assert.match(error.message, /not executed/i)
+    return true
+  })
 })
 
 // Exercise the actual dispatcher, including the element route. Testing only
