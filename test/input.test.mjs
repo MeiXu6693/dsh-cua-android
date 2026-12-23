@@ -240,3 +240,11 @@ test('fractional pixel edges round trip to a pixel in the same Android window', 
     displayWidth: 3000, displayHeight: 3000, bounds: { x: 1, y: 1, width: 1, height: 1 },
   }), 'OUT_OF_BOUNDS')
 })
+
+test('unresolved motion never becomes a tap or scroll', () => {
+  for (const method of ['click', 'scroll']) {
+    for (const option of [{ normalized: true }, { moveBy: true }]) {
+      rejectsWith(() => mapInput(method, { ...option, x: 1, y: 2, windowId: 'win-1' }, frame), 'UNSUPPORTED_INPUT')
+    }
+  }
+})
