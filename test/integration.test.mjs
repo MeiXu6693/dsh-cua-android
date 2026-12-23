@@ -495,6 +495,8 @@ test('real upstream installCua provider runs approval, screenshot and input over
 
     const caps = valueOf(await callCua('getCapabilities'))
     assert.equal(caps.platform, 'android')
+    // The default profile blocks explicit system input; the provider capability is true,
+    // so the host advertises true only after the user allows it in ui-cua settings.
     assert.equal(caps.systemInput, false)
     assert.equal(caps.coordinateSpace, 'screenshot-pixels')
     assert.ok(caps.methods.includes('getApp'))

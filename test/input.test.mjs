@@ -95,7 +95,7 @@ test('click element references require the current snapshot and known ref', () =
 test('click rejects unsupported pointer options and wrong windows', () => {
   for (const extra of [
     { mouseButton: 'right' }, { mouseButton: 'middle' }, { modifiers: ['shift'] },
-    { holdMs: 100 }, { useSystemInput: true }, { clickCount: 3 }, { relative: true },
+    { holdMs: 100 }, { clickCount: 3 }, { relative: true },
   ]) {
     assert.throws(() => mapInput('click', {
       windowId: 'win-1', x: 300, y: 400, ...extra,
@@ -105,6 +105,11 @@ test('click rejects unsupported pointer options and wrong windows', () => {
     windowId: 'other', x: 300, y: 400,
   }, frame), 'WINDOW_MISMATCH')
   rejectsWith(() => mapInput('click', { windowId: 'win-1' }, frame), 'INVALID_INPUT')
+  assert.deepEqual(mapInput('click', {
+    windowId: 'win-1', x: 300, y: 400, useSystemInput: true,
+  }, frame), {
+    name: 'phone_tap', arguments: { x: 400, y: 300, clicks: 1 },
+  })
 })
 
 test('four scroll directions name the content destination and preserve amount', () => {
@@ -166,10 +171,15 @@ test('pressKey only supports Back without modifiers', () => {
   })
   for (const extra of [
     { key: 'Back', modifiers: ['ctrl'] }, { key: 'Enter' }, { key: 'Escape' },
-    { key: 'Home' }, { key: 'Back', useSystemInput: true },
+    { key: 'Home' },
   ]) {
     assert.throws(() => mapInput('pressKey', { windowId: 'win-1', ...extra }, frame))
   }
+  assert.deepEqual(mapInput('pressKey', {
+    windowId: 'win-1', key: 'Back', useSystemInput: true,
+  }, frame), {
+    name: 'phone_back', arguments: {},
+  })
   rejectsWith(() => mapInput('pressKey', { windowId: 'other', key: 'Back' }, frame), 'WINDOW_MISMATCH')
 })
 
