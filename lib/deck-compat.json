@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "target": "@deepseek-ai/dsh-cua",
+  "versions": {
+    "0.3.0-rc.4": "external",
+    "0.3.0-rc.5": "external"
+  },
+  "patches": {
+    "external": {
+      "index": {
+        "before": "710e9c3a5f432ba350997dd336bb5dda31bc746cd1ce9ac8395c6a1b1a8e4259",
+        "after": "b0c5e04ee24e7a847b1fe58574abf7fe1042efd14b6a8ccfd5c296107c210e4c",
+        "edits": [
+          [
+            "macos: backend.capabilities.platform === \"macos\",",
+            "macos: backend.capabilities.platform === \"macos\",\n\t\texternalSystemPermissions: backend.capabilities.systemPermissions === \"external\","
+          ],
+          [
+            "new CuaAccess(ctx, policy, control, options.permissionParameters, options.systemInputBlocked, options.systemInputEntry);",
+            "new CuaAccess(ctx, policy, control, options.permissionParameters, options.systemInputBlocked, options.systemInputEntry, options.externalSystemPermissions);"
+          ],
+          [
+            "constructor(ctx, policy, control, permissionParameters, systemInputBlocked, systemInputEntry) {",
+            "constructor(ctx, policy, control, permissionParameters, systemInputBlocked, systemInputEntry, externalSystemPermissions) {"
+          ],
+          [
+            "this.systemInputEntry = systemInputEntry;",
+            "this.systemInputEntry = systemInputEntry;\n\t\t\tthis.externalSystemPermissions = externalSystemPermissions;"
+          ],
+          [
+            "\t\tasync systemStatus() {\n\t\t\treturn systemPermissions.parse(await this.control(\"permissionStatus\", {}));\n\t\t}",
+            "\t\tasync systemStatus() {\n\t\t\tif (this.externalSystemPermissions) return { platform: \"external\" };\n\t\t\treturn systemPermissions.parse(await this.control(\"permissionStatus\", {}));\n\t\t}"
+          ],
+          [
+            "\thelper: permissionProcess\n})]);",
+            "\thelper: permissionProcess\n}), z.object({\n\tplatform: z.literal(\"external\")\n})]);"
+          ]
+        ]
+      },
+      "client": {
+        "before": "565a9992d08a8990b55da3a07d6c90ebb3b0f912ad32d3a1183509df4fc1c6c0",
+        "after": "4b1bdd18509e921e5616c519eb5bf460579cd1550bb7f33345a33e01e29b012b",
+        "edits": [
+          [
+            "\"helper\":zod.z.object({\"path\":zod.z.union([zod.z.undefined(),zod.z.string()]).optional(),\"name\":zod.z.union([zod.z.undefined(),zod.z.string()]).optional()})})]);let _deepseek_ai_dsh_cua_cuaAccess_retryApproval_parameter_0$schema$value;",
+            "\"helper\":zod.z.object({\"path\":zod.z.union([zod.z.undefined(),zod.z.string()]).optional(),\"name\":zod.z.union([zod.z.undefined(),zod.z.string()]).optional()})}),zod.z.object({\"platform\":zod.z.literal(`external`)})]);let _deepseek_ai_dsh_cua_cuaAccess_retryApproval_parameter_0$schema$value;"
+          ],
+          [
+            "function systemReady(system){switch(system.platform){case`darwin`:return system.accessibility&&system.screenRecording;case`windows`:return system.sessionLocked===false&&system.captureAvailable;default:return assertNever(system)}}",
+            "function systemReady(system){switch(system.platform){case`darwin`:return system.accessibility&&system.screenRecording;case`windows`:return system.sessionLocked===false&&system.captureAvailable;case`external`:return true;default:return assertNever(system)}}"
+          ],
+          [
+            "const observed=state.system.value;const windows=observed?.platform===`windows`||observed===null&&state.windowsProvider.value===true;",
+            "const observed=state.system.value;const external=observed?.platform===`external`;const windows=observed?.platform===`windows`||observed===null&&state.windowsProvider.value===true;"
+          ],
+          [
+            "(0,react_jsx_runtime.jsxs)(`section`,{className:PermissionPanel_module_css_default.panel,\"aria-label\":t(`title`),children:[",
+            "!external&&(0,react_jsx_runtime.jsxs)(`section`,{className:PermissionPanel_module_css_default.panel,\"aria-label\":t(`title`),children:["
+          ],
+          [
+            "const showPreview=props.desktopApp&&featureShown(state.previewAvailable);",
+            "const showPreview=(props.desktopApp||state.system.value?.platform===`external`)&&featureShown(state.previewAvailable);"
+          ]
+        ]
+      }
+    }
+  }
+}
