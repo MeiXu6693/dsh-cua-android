@@ -2,14 +2,48 @@
   "schema": 1,
   "runtime": {
     "dsh": {
-      "0.3.0-rc.4": { "requires": ["phoneBridge", "clientAssets"] },
-      "0.3.0-rc.5": { "requires": ["phoneBridge", "clientAssets"] }
+      "0.3.0-rc.4": {
+        "requires": [
+          "phoneBridge",
+          "clientAssets"
+        ]
+      },
+      "0.3.0-rc.5": {
+        "requires": [
+          "phoneBridge",
+          "clientAssets"
+        ]
+      },
+      "0.4.0-alpha.1": {
+        "requires": [
+          "phoneBridge",
+          "clientAssets"
+        ],
+        "equivalent": {
+          "range": ">=0.4.0-alpha.1 <0.4.1-0",
+          "files": {
+            "dsh-cua/lib/client.js": "0d7ac169c3504ba97edc8d00fba466930edaeb06bb86b26e5250f2597a0754da",
+            "dsh-cua/lib/index.js": "77cf07aa26740fced4acdae0f51b3c15f7ee2da74377616cf8116093b5517117",
+            "dsh-cua/lib/protocol.js": "9190901a7f632c1293f8435daecb14d4512a5f6f98a03cd14e6f333b3ba25ea3",
+            "dsh-client-modules/lib/index.js": "10f58061a647db90a863c604305364de261eb8a52b7cc229c2dc4fc515191311",
+            "dsh-computer-use/lib/index.js": "99a61d30a4148388a76a654d183606b95080bca8e04c49b6d6e0ec83c6f119bc",
+            "dsh-mcp-client/lib/index.js": "2d5f9989ee9951c0263a168d644be1c91d0e2e5d8e7e9088819e432ee2004964",
+            "dsh-plugin-manager/lib/index.js": "f3459ea45b7709f9f944d9341b40ac760543835362bd1284e0b57f175f851ced",
+            "dsh-web-app/lib/index.js": "cdea365c4bd4104daf03be390d2ba57392bd67e0cd484536869b165a160e79dc",
+            "dsh-app-boot/lib/index.js": "301398a745bafd73cae5137f0b580c6dfe484f281da67ebc3845a1c89ebc589e",
+            "dsh-config-editor/lib/index.js": "344dc25df017178e8ee6be56d0b96ef93deefc9531ea87da5dd3b044e37b0d3c",
+            "dsh-typert-registry/lib/index.js": "03371d2381c56785ef0885810dd427820cc11b66b436025095f83f8a76c631ed",
+            "dsh-settings/lib/index.js": "a5a49667701ca1d82ac6ec735b897d4ae85fc721c47033be8ef07ef458c6851b"
+          }
+        }
+      }
     }
   },
   "target": "@deepseek-ai/dsh-cua",
   "versions": {
     "0.3.0-rc.4": "external",
-    "0.3.0-rc.5": "external"
+    "0.3.0-rc.5": "external",
+    "0.4.0-alpha.1": "externalAlpha"
   },
   "patches": {
     "external": {
@@ -68,6 +102,17 @@
             "const showPreview=(props.desktopApp||state.system.value?.platform===`external`)&&featureShown(state.previewAvailable);"
           ]
         ]
+      }
+    },
+    "externalAlpha": {
+      "editsFrom": "external",
+      "index": {
+        "before": "77cf07aa26740fced4acdae0f51b3c15f7ee2da74377616cf8116093b5517117",
+        "after": "6e5cceab1a1556c42306e921107838bc4247c333ecfd9d3fe781c29fb9991ae6"
+      },
+      "client": {
+        "before": "0d7ac169c3504ba97edc8d00fba466930edaeb06bb86b26e5250f2597a0754da",
+        "after": "6ff434dbced3f84af742804f027d5a86338c63fd61fae426962147603fe31486"
       }
     }
   }
