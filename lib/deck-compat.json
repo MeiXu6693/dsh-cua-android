@@ -79,7 +79,7 @@
       },
       "client": {
         "before": "565a9992d08a8990b55da3a07d6c90ebb3b0f912ad32d3a1183509df4fc1c6c0",
-        "after": "4b1bdd18509e921e5616c519eb5bf460579cd1550bb7f33345a33e01e29b012b",
+        "after": "73dd342b5a01403e5799c2c63ccfca0f463fda6d760a73ed8cca37dd60876ee0",
         "edits": [
           [
             "\"helper\":zod.z.object({\"path\":zod.z.union([zod.z.undefined(),zod.z.string()]).optional(),\"name\":zod.z.union([zod.z.undefined(),zod.z.string()]).optional()})})]);let _deepseek_ai_dsh_cua_cuaAccess_retryApproval_parameter_0$schema$value;",
@@ -96,10 +96,6 @@
           [
             "(0,react_jsx_runtime.jsxs)(`section`,{className:PermissionPanel_module_css_default.panel,\"aria-label\":t(`title`),children:[",
             "!external&&(0,react_jsx_runtime.jsxs)(`section`,{className:PermissionPanel_module_css_default.panel,\"aria-label\":t(`title`),children:["
-          ],
-          [
-            "const showPreview=props.desktopApp&&featureShown(state.previewAvailable);",
-            "const showPreview=(props.desktopApp||state.system.value?.platform===`external`)&&featureShown(state.previewAvailable);"
           ]
         ]
       }
@@ -112,7 +108,7 @@
       },
       "client": {
         "before": "0d7ac169c3504ba97edc8d00fba466930edaeb06bb86b26e5250f2597a0754da",
-        "after": "6ff434dbced3f84af742804f027d5a86338c63fd61fae426962147603fe31486"
+        "after": "396d7071b3955e66058d4e8d41ee2c070855d52764871a04ba45bd8f4e4314e4"
       }
     }
   }
