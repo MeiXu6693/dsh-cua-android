@@ -797,7 +797,8 @@ test('manual_control_changed clears old observations, keeps the handle and expla
   manualError = true
   await assert.rejects(invoke(binding, {method: 'getApp', params: {selector: 'Probe'}}), error => {
     assert.equal(error.code, 'manual_control_changed')
-    assert.match(error.message, /Control returned/)
+    assert.match(error.message, /Control returned after the user operated the phone/)
+    assert.match(error.message, /retry only steps still needed/)
     assert.match(error.message, /does not mean the user still holds control/)
     assert.match(error.message, /app\.getWindows\(\) once/)
     assert.doesNotMatch(error.message, /untrusted raw text/)
