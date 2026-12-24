@@ -267,6 +267,10 @@ async function startWebDeck(options = {}) {
           const targetError = requiresMetadataError(device, expected)
           if (targetError) return fail(targetError)
         }
+        if (meta.windowOnly) {
+          device.windowQueries = (device.windowQueries ?? 0) + 1
+          return reply(toolResult({ ok: true, currentApp: device.package }, { androidUse: metadataOf(device) }))
+        }
         device.elementsCalls += 1
         device.snapshot += 1
         const content = observationContent(device, device.crossApp ? { currentApp: 'com.example.other' } : {})
@@ -582,6 +586,23 @@ test('PTC bridge stops on denied authorization, ambiguous app and cross-app meta
   }
 })
 
+test('PTC reselects an exited application through host auto-launch only', async () => {
+  const deck = await startWebDeck()
+  const bridge = await openProbe(deck)
+  try {
+    deck.device.launchWindowReady = false
+    assert.deepEqual(await bridge.app.getWindows(), [])
+    assert.equal(deck.device.launches, 1)
+    const next = await bridge.cua.getApp(PACKAGE)
+    assert.equal(deck.device.launches, 2)
+    assert.equal((await next.getWindows()).length, 1)
+    assert.equal(deck.device.elementsCalls, 0)
+    assert.equal(deck.device.taps, 0)
+  } finally {
+    await bridge.close()
+  }
+})
+
 test('PTC can recover a lost launch reply through getApp without launching twice or arming input', async () => {
   const deck = await startWebDeck({ loseLaunchReply: true })
   const bridge = createBridge(deck)
@@ -594,7 +615,8 @@ test('PTC can recover a lost launch reply through getApp without launching twice
     const [window] = await app.getWindows()
     const win = await app.getWindow(window.windowId)
     assert.equal(deck.device.launches, 1)
-    assert.equal(deck.device.elementsCalls, 1)
+    assert.equal(deck.device.windowQueries, 2)
+    assert.equal(deck.device.elementsCalls, 0)
     await assert.rejects(win.click([12, 16]), { code: 'NEEDS_OBSERVATION' })
     assert.equal(deck.device.taps, 0)
     assert.match(await win.getAccessibilityTree(), /Close popup/)

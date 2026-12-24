@@ -56,6 +56,7 @@ function createTransport(state) {
         return { content: { ok: true, currentApp: PACKAGE, dispatched: true }, androidUse: metadata() }
       }
       if (name === 'phone_list_elements') {
+        if (binding.windowOnly) return { content: { ok: true, currentApp: PACKAGE }, androidUse: state.meta ?? metadata() }
         state.snapshot += 1
         if (state.rootless) {
           return { content: {
@@ -74,7 +75,7 @@ function createTransport(state) {
         }
       }
       if (name === 'phone_tap') return { content: state.tapReply ?? { ok: true, dispatched: true }, androidUse: metadata() }
-      if (name === 'phone_type_text' || name === 'phone_clear_text') {
+      if (name === 'phone_type_text' || name === 'phone_clear_text' || name === 'phone_back') {
         return { content: { ok: true, dispatched: true }, androidUse: metadata() }
       }
       throw new Error(`unexpected tool ${name}`)
@@ -141,7 +142,7 @@ test('same logical window survives same-app native window replacement', async ()
   // No extra getWindows/listing call is required that would change the logical handle.
   const windows = await dispatch(binding, { method: 'listWindows', params: { appHandle: app.appHandle } })
   assert.equal(windows[0].windowId, windowId)
-  assert.equal(state.calls.filter(call => call.name === 'phone_list_elements').length, 2) // two getState calls
+  assert.equal(state.snapshot, 2) // only getState registers a tree
 })
 
 test('screenshot preserves the last tree and stable refs', async () => {
@@ -156,7 +157,7 @@ test('screenshot preserves the last tree and stable refs', async () => {
   })
   assert.deepEqual(dispatched, { dispatched: true })
   // screenshot did not issue a second tree read; the tree is still valid.
-  assert.equal(state.calls.filter(call => call.name === 'phone_list_elements').length, 1)
+  assert.equal(state.snapshot, 1)
 })
 
 test('rootless verified window returns an empty tree so screenshot fallback remains available', async () => {
@@ -169,6 +170,53 @@ test('rootless verified window returns an empty tree so screenshot fallback rema
   const shot = await dispatch(binding, { method: 'screenshot', params: { appHandle: app.appHandle, windowId } })
   assert.equal(shot.pixelWidth, 2)
   assert.equal(shot.pixelHeight, 2)
+})
+
+test('a closed app loses visibility without losing its identity or replaying an input', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  const call = (method, params = app) => dispatch(binding, { method, params })
+  const { snapshotId } = await call('getState')
+  state.failName = 'phone_list_elements'
+  state.fail = 'phone_metadata_unavailable'
+  await assert.rejects(call('getState'), { code: state.fail })
+  assert.deepEqual(await call('listWindows'), [])
+  const current = await call('getApp', { selector: PACKAGE })
+  assert.equal(current.appHandle, app.appHandle)
+  assert.equal(current.running, false)
+  assert.equal(state.calls.filter(c => c.name === 'phone_launch_app').length, 1)
+  assert.equal((await call('launchApp', current)).dispatched, true)
+  state.fail = null
+  assert.equal(state.calls.filter(c => c.name === 'phone_launch_app').length, 2)
+  await assert.rejects(call('click', { ...app, windowId, snapshotId, elementId: '@e51' }), { code: 'NEEDS_OBSERVATION' })
+  assert.equal(state.calls.some(c => c.name === 'phone_tap'), false)
+})
+
+test('a confirmed Back may close the window without trapping host re-selection', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  const call = (method, params = app) => dispatch(binding, { method, params })
+  await call('getState')
+  await call('pressKey', { ...app, windowId, key: 'Back' })
+  state.failName = 'phone_list_elements'
+  state.fail = 'phone_metadata_unavailable'
+  const next = await call('getApp', { selector: PACKAGE })
+  assert.equal(next.running, false)
+  assert.equal((await call('launchApp', next)).dispatched, true)
+  assert.equal(state.calls.filter(c => c.name === 'phone_back').length, 1)
+})
+
+test('window listing refreshes bounds without reading a tree and propagates permission failures', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  const call = (method, params = app) => dispatch(binding, { method, params })
+  await call('getState')
+  state.meta = metadata({ generation: 2, windowId: 'replacement', bounds: { x: 0, y: 0, width: 80, height: 120 } })
+  const [window] = await call('listWindows')
+  assert.equal(window.windowId, windowId)
+  assert.deepEqual(window.bounds, state.meta.bounds)
+  assert.equal(state.snapshot, 1)
+  await assert.rejects(call('click', { ...app, windowId, x: 10, y: 10 }), { code: 'NEEDS_OBSERVATION' })
+  state.failName = 'phone_list_elements'
+  state.fail = 'phone_permission_changed'
+  await assert.rejects(call('listWindows'), { code: state.fail })
 })
 
 test('transient metadata errors are returned, not retried by the plugin', async () => {
@@ -266,6 +314,9 @@ test('ambiguous dispatch needs observation, including before an explicit relaunc
   state.fail = 'phone_execution_unconfirmed'
   state.failName = 'phone_tap'
   await assert.rejects(tap(), { code: state.fail })
+  state.failName = 'phone_list_elements'
+  state.fail = 'phone_metadata_unavailable'
+  assert.deepEqual(await dispatch(binding, { method: 'listWindows', params: app }), [])
   state.fail = null
   await assert.rejects(tap(), { code: 'NEEDS_OBSERVATION' })
   await assert.rejects(dispatch(binding, { method: 'launchApp', params: { appHandle: target.appHandle } }),
