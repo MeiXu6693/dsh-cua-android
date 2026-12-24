@@ -211,6 +211,12 @@ test('call returns parsed content, images and androidUse and sends trusted expec
     assert.equal('androidUse' in noMeta, true)
     assert.equal(noMeta.androidUse, undefined)
     assert.equal('androidUse' in seen[2].params._meta, false)
+    const selected = { ...trusted, cuaApplicationId: 'a'.repeat(64) }
+    await transport.call('phone_list_elements', { _meta: { windowOnly: true } }, selected)
+    assert.equal('windowOnly' in seen[3].params._meta, false)
+    await transport.call('phone_list_elements', {}, { ...selected, windowOnly: true })
+    assert.equal(seen[4].params._meta.windowOnly, true)
+    assert.deepEqual(seen[4].params.arguments, {})
 
     await assert.rejects(transport.call('phone_scroll', {}, binding), error => {
       assert.equal(error.code, 'stale_snapshot')

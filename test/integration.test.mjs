@@ -217,6 +217,10 @@ async function startFakeDeck(web = false) {
             return
           }
           if (!requireExpected()) return
+          if (meta.windowOnly) {
+            reply(toolResult({ ok: true, currentApp: PACKAGE }, { androidUse: metadata(device) }))
+            return
+          }
           device.observations += 1
           device.snapshot += 1
           reply(toolResult({
