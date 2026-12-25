@@ -127,7 +127,7 @@ test('decodeObservation accepts structured elements as tree input', () => {
   assert.match(result.tree, /editable/)
 })
 
-test('decodeObservation rejects main display metadata and screen conflicts', () => {
+test('decodeObservation rejects unmarked main display metadata and screen conflicts', () => {
   assert.throws(() => decodeObservation(observationPayload({}, {
     androidUse: { ...metadata, displayId: 0 },
   }), target))
@@ -282,4 +282,13 @@ test('decodeObservation renders clickable, enabled, editable and actionable-ance
   const result = decodeObservation(payload, { ...target, windowId: 'win-1' })
   assert.match(result.tree, /\[@e1\] button "Close" \(clickable, disabled, focused, checked, selected, expanded\)/)
   assert.match(result.tree, /\[@e93\] text "Label" \(clickable-ancestor=@e1\)/)
+})
+
+test('main screen observations require the same host-issued instance', () => {
+  const main = { ...metadata, displayId: 0, displayInstance: 'main:0:gen:1' }
+  const authorized = { ...target, displayId: 0, metadata: main }
+  decodeObservation(observationPayload({}, { androidUse: main }), authorized)
+  decodeScreenshot(screenshotPayload({}, {}, { androidUse: main }), authorized)
+  const changed = { ...main, displayInstance: 'main:0:gen:2' }
+  assert.throws(() => decodeObservation(observationPayload({}, { androidUse: changed }), authorized))
 })
