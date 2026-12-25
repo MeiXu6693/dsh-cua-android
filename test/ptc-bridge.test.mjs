@@ -76,7 +76,8 @@ function metadataOf(device) {
 function sameTarget(actual, expected, requireWindow) {
   if (!actual || !expected) return false
   if (actual.package !== expected.package || actual.user !== expected.user) return false
-  if (actual.displayId !== expected.displayId || actual.displayId <= 0) return false
+  if (actual.displayId !== expected.displayId || actual.displayId < 0 ||
+      (actual.displayId === 0 && !/^main:0:gen:[0-9]+$/.test(actual.displayInstance))) return false
   if (expected.displayInstance !== undefined && actual.displayInstance !== expected.displayInstance) return false
   if (!requireWindow) return expected.generation <= actual.generation
   if (expected.generation !== actual.generation) return false
