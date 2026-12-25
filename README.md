@@ -1,12 +1,14 @@
 # Android Use
 
-`dsh-cua-android` 将 Deck 的 Android 副屏接入 [DSH Computer Use](https://github.com/deepseek-ai/deepseek-harness/tree/main/packages/computer-use)。宿主提供应用授权、工具和截图坐标处理。本插件负责受权回合、Android 窗口与输入转换。
+`dsh-cua-android` 将用户在 Deck 选择的 Android 屏幕接入 [DSH Computer Use](https://github.com/deepseek-ai/deepseek-harness/tree/main/packages/computer-use)。宿主提供应用授权、工具和截图坐标处理。本插件负责受权回合、Android 窗口与输入转换。
 
 ## 使用
 
 Deck 通过 Android Use 组合包安装提供方。启用组合包和宿主的自动电脑操作功能，在 Deck 设置中完成手机控制连接。用真实用户消息发起操作。选择应用时由 DSH 询问授权。接管、登录和系统授权可能需要用户在手机上完成。
 
-可操作范围由 [提供方](lib/cua/provider.js) 和[输入转换](lib/cua/input.js)决定。优先使用无障碍树上的唯一目标，必要时查看截图。跨应用、切换 Android 用户或副屏被重建时应重新确认目标。操作结果未知时停止重放，观察现状或请求用户接管。
+操作屏幕由用户在「Android 设备与权限」中选择，默认使用副屏。提供方只接收宿主返回的屏幕标识，不向模型提供切屏参数。主屏截图需要 Android 14 或更高版本。
+
+可操作范围由 [提供方](lib/cua/provider.js) 和[输入转换](lib/cua/input.js)决定。优先使用无障碍树上的唯一目标，必要时查看截图。跨应用、切换 Android 用户、切换操作屏幕或副屏被重建时应重新确认目标。操作结果未知时停止重放，观察现状或请求用户接管。
 
 ## 接入与开发
 
