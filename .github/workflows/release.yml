@@ -37,12 +37,11 @@ jobs:
             echo "::error::unsupported release tag '$TAG' (expected vX.Y.Z or vX.Y.Z-dev.N)"
             exit 1
           fi
+          branch=main
           if [[ "$TAG" == *-dev.* ]]; then
-            branch=dev
             dist_tag=dev
             prerelease=true
           else
-            branch=main
             dist_tag=latest
             prerelease=false
           fi
