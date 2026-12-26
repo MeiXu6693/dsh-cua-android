@@ -36,6 +36,24 @@
             "dsh-settings/lib/index.js": "a5a49667701ca1d82ac6ec735b897d4ae85fc721c47033be8ef07ef458c6851b"
           }
         }
+      },
+      "0.4.0-alpha.2": {
+        "requires": [
+          "phoneBridge",
+          "clientAssets"
+        ]
+      },
+      "0.4.0-alpha.3": {
+        "requires": [
+          "phoneBridge",
+          "clientAssets"
+        ]
+      },
+      "0.4.0-rc.1": {
+        "requires": [
+          "phoneBridge",
+          "clientAssets"
+        ]
       }
     }
   },
@@ -43,7 +61,10 @@
   "versions": {
     "0.3.0-rc.4": "external",
     "0.3.0-rc.5": "external",
-    "0.4.0-alpha.1": "externalAlpha"
+    "0.4.0-alpha.1": "externalAlpha",
+    "0.4.0-alpha.2": "externalAlpha2",
+    "0.4.0-alpha.3": "externalAlpha3",
+    "0.4.0-rc.1": "externalAlpha3"
   },
   "patches": {
     "external": {
@@ -109,6 +130,28 @@
       "client": {
         "before": "0d7ac169c3504ba97edc8d00fba466930edaeb06bb86b26e5250f2597a0754da",
         "after": "396d7071b3955e66058d4e8d41ee2c070855d52764871a04ba45bd8f4e4314e4"
+      }
+    },
+    "externalAlpha2": {
+      "editsFrom": "external",
+      "index": {
+        "before": "54d004dcf61ce36dd1ef13ea39d36195f8f6da86b7280b9b56ea365273f68e7d",
+        "after": "24587b705201efa1a794d92c82977bdf8bb16b99bdabb13f6a10ae982520e9ab"
+      },
+      "client": {
+        "before": "8fac4bba889696b41fbf75581037bd242d79a70b0ab122adaa58c36263c1a817",
+        "after": "e95f2735d90cc2ca7cceb1af55438a916ac5dfa5eb2500a4694cb71586c846df"
+      }
+    },
+    "externalAlpha3": {
+      "editsFrom": "external",
+      "index": {
+        "before": "54d004dcf61ce36dd1ef13ea39d36195f8f6da86b7280b9b56ea365273f68e7d",
+        "after": "24587b705201efa1a794d92c82977bdf8bb16b99bdabb13f6a10ae982520e9ab"
+      },
+      "client": {
+        "before": "319e6b89d85fe47aa82fb183e9ed7bcacd0b4ba2d635fa21a0b8154dc48b2f00",
+        "after": "211540423b4a241e01ea652710282bf57d604d2b314d03fd53c662279c0ebe87"
       }
     }
   }
