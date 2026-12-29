@@ -135,13 +135,29 @@ test('each turn only advertises and dispatches currently usable methods', async 
   token = 'three'
   state.capabilities.tools.push('phone_list_elements')
   const caps = await call('getCapabilities')
-  assert.deepEqual(caps.permissions, { accessibility: true, screenRecording: false })
+  assert.deepEqual(caps.permissions, { accessibility: false, screenRecording: false })
   assert.ok((await call('getState', app)).tree.includes('Check in'))
   for (const method of ['screenshot', 'click', 'setValue', 'typeText', 'scroll', 'pressKey']) {
     assert.equal(caps.methods.includes(method), false)
     await assert.rejects(call(method, app), { code: 'UNSUPPORTED_METHOD' })
   }
   assert.equal(state.calls.length, 3)
+})
+
+test('a read-only phone does not turn an inaccessible window into an empty app list', async () => {
+  const state = { capabilities: { schemaVersion: 1, tools: ['phone_list_apps', 'phone_launch_app', 'phone_list_elements'] },
+    calls: [], fail: 'phone_metadata_unavailable', failName: 'phone_list_elements' }
+  const dispatch = createDispatcher({ transport: createTransport(state), session: { async claim() { return { token: 'one' } } } })
+  const binding = { agent: {} }
+  const call = (method, params) => dispatch(binding, { method, params })
+  const app = await call('getApp', { selector: PACKAGE })
+  await assert.rejects(call('listWindows', app), { code: 'phone_setup_required', message: /无障碍/ })
+  state.fail = 'phone_setup_required'
+  state.agentMessage = '请用户开启无障碍。'
+  await assert.rejects(call('listWindows', app), { code: state.fail, message: state.agentMessage })
+  state.capabilities.tools = [...TOOLS]
+  assert.equal((await call('getCapabilities')).permissions.accessibility, true)
+  assert.deepEqual(state.calls.map(c => c.name), ['phone_list_apps', 'phone_list_elements', 'phone_list_elements'])
 })
 
 test('focused insertion and additional keys require explicit device support', async () => {

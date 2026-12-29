@@ -4,6 +4,8 @@
 
 工作区路径只参与会话一致性检查，回环 HTTP 请求头不传路径。能力返回 `unavailableReason=accessibility_disconnected` 时，可用的只读工具仍保留。无可用工具或调用已失效的基础操作时，提示用户重新开启无障碍，恢复后重新获取能力。
 
+仅能请求窗口文字时，`permissions.accessibility` 为假。DSH 的 `systemInput` 是主机策略，本轮实际动作取决于 `methods` 和 `supportedKeys`。手机返回 `phone_setup_required` 时应提示用户检查授权，不再循环查窗口。
+
 ## 分工
 
 - [插件入口](../lib/index.js) 取得宿主创建的传输，向现有注册表安装一个 Android 提供方。宿主的 [CUA](https://github.com/deepseek-ai/deepseek-harness/tree/main/packages/computer-use/cua) 负责工具、授权问题、持久化决定、取消和调用者看到的对象接口。
