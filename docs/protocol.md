@@ -6,6 +6,8 @@
 
 仅能请求窗口文字时，`permissions.accessibility` 为假。DSH 的 `systemInput` 是主机策略，本轮实际动作取决于 `methods` 和 `supportedKeys`。手机返回 `phone_setup_required` 时应提示用户检查授权，不再循环查窗口。
 
+编号单击沿用 DSH 的系统输入策略。宿主完成所需审批后，由提供方把本次明确选择的系统输入放在签名元数据 `refSystemInput` 中。默认值为假。仅在用户允许的手机窗口内、目标编号有效且没有可点击节点时，设备才可按该编号单击一次。禁止自动重放、猜坐标或把审批结果应用到其他操作。
+
 ## 分工
 
 - [插件入口](../lib/index.js) 取得宿主创建的传输，向现有注册表安装一个 Android 提供方。宿主的 [CUA](https://github.com/deepseek-ai/deepseek-harness/tree/main/packages/computer-use/cua) 负责工具、授权问题、持久化决定、取消和调用者看到的对象接口。

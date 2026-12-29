@@ -205,6 +205,14 @@ test('observation passes stable refs through and tolerates dynamic reads', async
   assert.deepEqual(dispatched, { dispatched: true })
   const tap = state.calls.filter(call => call.name === 'phone_tap').at(-1)
   assert.deepEqual(tap.args, { ref: '@e51', snapshotId: 'p2', clicks: 1 })
+  assert.equal(tap.binding.refSystemInput, false)
+  const fresh = await dispatch(binding, { method: 'getState', params: { appHandle: app.appHandle, windowId } })
+  await dispatch(binding, { method: 'click', params: {
+    appHandle: app.appHandle, elementId: '@e51', snapshotId: fresh.snapshotId, useSystemInput: true,
+  } })
+  assert.equal(state.calls.at(-1).binding.refSystemInput, true)
+  assert.equal('refSystemInput' in state.calls.at(-1).args, false)
+  assert.equal('refSystemInput' in binding, false)
   assert.equal(tap.binding.cuaApplicationId, 'a'.repeat(64))
 })
 

@@ -235,6 +235,13 @@ test('call returns parsed content, images and androidUse and sends trusted expec
     await transport.call('phone_list_elements', {}, { ...selected, windowOnly: true })
     assert.equal(seen[4].params._meta.windowOnly, true)
     assert.deepEqual(seen[4].params.arguments, {})
+    const tap = { ref: '@e4', snapshotId: 'p2', clicks: 1 }
+    await transport.call('phone_tap', { ...tap, _meta: { refSystemInput: true } }, selected)
+    assert.equal('refSystemInput' in seen[5].params._meta, false)
+    await transport.call('phone_tap', tap, { ...selected, refSystemInput: true })
+    assert.equal(seen[6].params._meta.refSystemInput, true)
+    await transport.call('phone_tap', { x: 1, y: 2 }, { ...selected, refSystemInput: true })
+    assert.equal('refSystemInput' in seen[7].params._meta, false)
 
     await assert.rejects(transport.call('phone_scroll', {}, binding), error => {
       assert.equal(error.code, 'stale_snapshot')
