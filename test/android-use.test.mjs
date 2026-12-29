@@ -65,7 +65,9 @@ function createTransport(state) {
             readable: false, rootless: true, elements: [], viewport: { width: 2, height: 2 },
           }, images: [], androidUse: state.meta ?? metadata() }
         }
-        return { content: observation(`p${state.snapshot}`), images: [], androidUse: state.meta ?? metadata() }
+        const content = observation(`p${state.snapshot}`)
+        if (state.extraActions) Object.assign(content.elements[0], state.extraActions)
+        return { content, images: [], androidUse: state.meta ?? metadata() }
       }
       if (name === 'phone_observe') {
         const meta = state.meta ?? metadata()
@@ -136,11 +138,31 @@ test('native actions use only current clickable controls and never fall back to 
   assert.equal((await call('invoke', label)).dispatched, false)
   assert.ok(!state.calls.some(c => c.name === 'phone_tap'))
   assert.equal((await call('performAction', { ...item, action })).dispatched, true)
-  assert.equal(state.calls.at(-1).binding.invokeOnly, true)
+  assert.equal(state.calls.at(-1).binding.nativeAction, 'ACTION_CLICK')
   assert.equal(state.calls.at(-1).binding.refSystemInput, false)
   assert.equal(state.calls.at(-1).args.ref, item.elementId)
   const legacy = await setup()
   await assert.rejects(legacy.dispatch(legacy.binding, { method: 'invoke', params: item }), { code: 'UNSUPPORTED_METHOD' })
+})
+
+test('context clicks and long clicks require distinct explicit Android actions', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup({ nativeClick: true })
+  const target = { appHandle: app.appHandle, windowId }
+  const call = (method, params) => dispatch(binding, { method, params })
+  state.extraActions = { longClickable: true }
+  const item = { ...target, elementId: '@e51', snapshotId: (await call('getState', target)).snapshotId }
+  assert.deepEqual(await call('listActions', item), ['ACTION_CLICK', 'ACTION_LONG_CLICK'])
+  await assert.rejects(call('click', { ...item, mouseButton: 'right' }), { code: 'UNSUPPORTED_INPUT' })
+  await assert.rejects(call('click', { ...target, x: 1, y: 2, mouseButton: 'right' }), { code: 'UNSUPPORTED_INPUT' })
+  assert.equal(state.calls.filter(c => c.name === 'phone_tap').length, 0)
+  await call('performAction', { ...item, action: 'ACTION_LONG_CLICK' })
+  assert.equal(state.calls.at(-1).binding.nativeAction, 'ACTION_LONG_CLICK')
+  state.extraActions = { contextClickable: true }
+  item.snapshotId = (await call('getState', target)).snapshotId
+  await assert.rejects(call('performAction', { ...item, action: 'ACTION_LONG_CLICK' }), { code: 'UNSUPPORTED_INPUT' })
+  await call('click', { ...item, mouseButton: 'right' })
+  assert.equal(state.calls.at(-1).binding.nativeAction, 'ACTION_CONTEXT_CLICK')
+  assert.equal(state.calls.filter(c => c.name === 'phone_tap').length, 2)
 })
 
 test('a disconnected service reports one actionable error without advertising a recovery tool', async () => {

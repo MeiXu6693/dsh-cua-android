@@ -242,10 +242,10 @@ test('call returns parsed content, images and androidUse and sends trusted expec
     assert.equal(seen[6].params._meta.refSystemInput, true)
     await transport.call('phone_tap', { x: 1, y: 2 }, { ...selected, refSystemInput: true })
     assert.equal('refSystemInput' in seen[7].params._meta, false)
-    await transport.call('phone_tap', { ...tap, _meta: { invokeOnly: true } }, selected)
-    assert.equal('invokeOnly' in seen[8].params._meta, false)
-    await transport.call('phone_tap', tap, { ...selected, refSystemInput: false, invokeOnly: true })
-    assert.equal(seen[9].params._meta.invokeOnly, true)
+    await transport.call('phone_tap', { ...tap, _meta: { nativeAction: 'ACTION_LONG_CLICK' } }, selected)
+    assert.equal('nativeAction' in seen[8].params._meta, false)
+    await transport.call('phone_tap', tap, { ...selected, refSystemInput: false, nativeAction: 'ACTION_LONG_CLICK' })
+    assert.equal(seen[9].params._meta.nativeAction, 'ACTION_LONG_CLICK')
 
     await assert.rejects(transport.call('phone_scroll', {}, binding), error => {
       assert.equal(error.code, 'stale_snapshot')

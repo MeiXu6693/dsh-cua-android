@@ -27,7 +27,7 @@
 ## 前台与控件动作
 
 - DSH 在系统输入同意后可调用 `activate`。已授权窗口仍在时只核对窗口，切走时用原来的启动能力恢复该应用。恢复后必须重新观察，旧引用和坐标失效。缺少派发回执时不自动重放输入。
-- 设备声明 `nativeClick` 时，窗口支持 `listActions`、`getActionSchema`、`invoke` 和 `performAction`。当前仅提供已观察到、启用且可直接点击的 `ACTION_CLICK`（无参数）。没有默认动作时 `invoke` 返回 `dispatched: false`。文字框仍用 `setValue`。禁止把控件动作降级成物理点击。
+- 设备声明 `nativeClick` 时，窗口支持 `listActions`、`getActionSchema`、`invoke` 和 `performAction`。动作以当前控件为准。默认点击 `ACTION_CLICK`、上下文点击 `ACTION_CONTEXT_CLICK`、长按 `ACTION_LONG_CLICK` 分别执行，均无参数。右键只对有上下文动作的控件编号生效，长按须明确选择。没有默认动作时 `invoke` 返回 `dispatched: false`。文字框仍用 `setValue`。禁止把控件动作降级成物理点击。
 
 ## 文字与按键
 
