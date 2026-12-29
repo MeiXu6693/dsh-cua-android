@@ -19,7 +19,7 @@
 ## 文字与按键
 
 - `await win.setValue(id, text)` 替换指定字段，空串清空。设备明确支持焦点插入时，`await win.typeText(text)` 在已确认的光标或选区插入。该调用不传元素引用，无法定位时停下。
-- `await win.pressKey("Back")` 返回。支持编辑键时还可以用 Enter、Backspace、Delete、Tab、Space、Escape、方向键和翻页键。回车可能提交，先读回内容并遵守确认要求。组合键及系统按键不开放。
+- 仅使用 `getCapabilities` 返回的 `supportedKeys`。只有 Back 时用 `await win.pressKey("Back")` 返回。支持编辑键时还可以用 Enter、Backspace、Delete、Tab、Space、Escape、方向键和翻页键。回车可能提交，先读回内容并遵守确认要求。组合键及系统按键不开放。
 
 ## 修改协议时
 

@@ -136,6 +136,7 @@ test('focused insertion and additional keys require explicit device support', as
   const dispatch = createDispatcher({ transport: createTransport(state), session: { async claim() { return { token } } } })
   const binding = { agent: {} }
   const call = (method, params) => dispatch(binding, { method, params })
+  assert.deepEqual((await call('getCapabilities')).supportedKeys, ['Back'])
   const app = await call('getApp', { selector: PACKAGE })
   await call('getState', app)
   await assert.rejects(call('typeText', { ...app, text: 'x' }), { code: 'UNSUPPORTED_METHOD' })
@@ -144,6 +145,7 @@ test('focused insertion and additional keys require explicit device support', as
   token = 'new'
   state.capabilities.focusedTextInsertion = true
   state.capabilities.tools.push('phone_press_key')
+  assert.ok((await call('getCapabilities')).supportedKeys.includes('Enter'))
   await call('getState', app)
   await call('typeText', { ...app, text: 'x' })
   assert.deepEqual(state.calls.at(-1).args, { text: 'x' })
