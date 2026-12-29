@@ -86,7 +86,7 @@ function createTransport(state) {
 
 async function setup(options = {}) {
   const state = {
-    capabilities: { schemaVersion: 1, tools: TOOLS },
+    capabilities: { schemaVersion: 1, tools: TOOLS, nativeClick: options.nativeClick },
     snapshot: 0, calls: [], fail: null, failName: null, agentMessage: null, rootless: false,
     meta: options.meta, tapReply: options.tapReply,
   }
@@ -99,6 +99,49 @@ async function setup(options = {}) {
   assert.equal(windows.length, 1)
   return { state, dispatch, binding, app, windowId: windows[0].windowId }
 }
+
+test('activation checks the selected window and restores a missing app without replaying a tap', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  const call = (method, params = app) => dispatch(binding, { method, params })
+  const { snapshotId } = await call('getState', { appHandle: app.appHandle, windowId })
+  assert.ok((await call('getCapabilities', {})).methods.includes('activate'))
+  assert.equal((await call('activate')).dispatched, false)
+  assert.equal(state.calls.at(-1).binding.windowOnly, true)
+  assert.equal(state.calls.filter(c => c.name === 'phone_launch_app').length, 1)
+  state.failName = 'phone_list_elements'
+  state.fail = 'phone_metadata_unavailable'
+  assert.equal((await call('activate')).dispatched, true)
+  state.fail = null
+  assert.equal(state.calls.at(-1).name, 'phone_launch_app')
+  assert.equal(state.calls.at(-1).binding.cuaApplicationId, 'a'.repeat(64))
+  const input = { appHandle: app.appHandle, windowId, elementId: '@e51', snapshotId }
+  await assert.rejects(call('click', input), { code: 'NEEDS_OBSERVATION' })
+  assert.ok(!state.calls.some(c => c.name === 'phone_tap'))
+  const fresh = await call('getState', { appHandle: app.appHandle, windowId })
+  assert.equal((await call('click', { ...input, snapshotId: fresh.snapshotId })).dispatched, true)
+})
+
+test('native actions use only current clickable controls and never fall back to system gestures', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup({ nativeClick: true })
+  const call = (method, params) => dispatch(binding, { method, params })
+  const { snapshotId } = await call('getState', { appHandle: app.appHandle, windowId })
+  const item = { appHandle: app.appHandle, windowId, elementId: '@e51', snapshotId }
+  const label = { ...item, elementId: '@e52' }
+  const action = 'ACTION_CLICK'
+  assert.deepEqual(await call('listActions', item), [action])
+  assert.deepEqual(await call('listActions', label), [])
+  assert.equal((await call('getActionSchema', { action })).properties.argument.type, 'null')
+  await assert.rejects(call('performAction', { ...item, action, argument: 1 }), { code: 'UNSUPPORTED_INPUT' })
+  await assert.rejects(call('invoke', { ...item, snapshotId: 'old' }), { code: 'STALE_SNAPSHOT' })
+  assert.equal((await call('invoke', label)).dispatched, false)
+  assert.ok(!state.calls.some(c => c.name === 'phone_tap'))
+  assert.equal((await call('performAction', { ...item, action })).dispatched, true)
+  assert.equal(state.calls.at(-1).binding.invokeOnly, true)
+  assert.equal(state.calls.at(-1).binding.refSystemInput, false)
+  assert.equal(state.calls.at(-1).args.ref, item.elementId)
+  const legacy = await setup()
+  await assert.rejects(legacy.dispatch(legacy.binding, { method: 'invoke', params: item }), { code: 'UNSUPPORTED_METHOD' })
+})
 
 test('a disconnected service reports one actionable error without advertising a recovery tool', async () => {
   const state = { capabilities: { schemaVersion: 1, tools: [], unavailableReason: 'accessibility_disconnected' }, calls: [] }
