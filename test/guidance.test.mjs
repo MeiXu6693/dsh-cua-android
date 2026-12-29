@@ -28,6 +28,12 @@ test('each suggested program method exists on the corresponding upstream object'
   assert.throws(() => getAndroidGuidance('other', CAPABILITIES), RangeError)
 })
 
+test('the initial raw prompt only offers discovery before the turn is known', () => {
+  const raw = getAndroidGuidance('raw', { methods: ['getCapabilities'] })
+  assert.match(raw, /getCapabilities first/)
+  assert.doesNotMatch(raw, /launchApp|listWindows|setValue|typeText|pressKey/)
+})
+
 test('raw guidance is scoped to the declared methods, with the same Android safety rules', () => {
   const raw = getAndroidGuidance('raw', CAPABILITIES)
   const program = getAndroidGuidance('standalone', CAPABILITIES)
