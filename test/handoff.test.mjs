@@ -117,6 +117,30 @@ test('registerHandoff registers only mcp__deck_phone__hand_to_user and reuses le
   handle.dispose()
 })
 
+test('DSH resolves a handoff only for the current Agent and rejects a stale step', async () => {
+  const ctx = fakeCtx()
+  let entries, active = binding.agent
+  ctx.tools.include = source => {
+    entries = source
+    return () => { entries = undefined }
+  }
+  const handle = await registerHandoff(ctx, {
+    transport: { rpc: assert.fail }, session: { current: () => binding, claim: assert.fail },
+    tool, createToolDefinition, visible: agent => agent === active,
+  })
+  assert.deepEqual(ctx.registered, [])
+  assert.deepEqual(entries.getAll(active), [handle.definition])
+  assert.equal(entries.get(handle.name, active), handle.definition)
+  assert.deepEqual(entries.getAll({}), [])
+  assert.equal(entries.get(handle.name, {}), undefined)
+  assert.equal(entries.get('other', active), undefined)
+  active = undefined
+  assert.deepEqual(entries.getAll(binding.agent), [])
+  await rejectsWith(handle.definition.call({}, { agent: binding.agent, callId: 'expired' }), 'FORBIDDEN_CONTEXT')
+  handle.dispose()
+  assert.equal(entries, undefined)
+})
+
 test('handoff discovery uses tools/list with user scope and rejects other tools', async () => {
   const ctx = fakeCtx()
   const seen = []
