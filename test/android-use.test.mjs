@@ -100,6 +100,20 @@ async function setup(options = {}) {
   return { state, dispatch, binding, app, windowId: windows[0].windowId }
 }
 
+test('a disconnected service reports one actionable error without advertising a recovery tool', async () => {
+  const state = { capabilities: { schemaVersion: 1, tools: [], unavailableReason: 'accessibility_disconnected' }, calls: [] }
+  const dispatch = createDispatcher({ transport: createTransport(state), session: { async claim() { return { token: 'one' } } } })
+  const binding = { agent: {} }
+  const call = method => dispatch(binding, { method, params: {} })
+  await assert.rejects(call('getCapabilities'), { code: 'phone_permission_changed', message: /重新开启无障碍/ })
+  state.capabilities.tools = ['phone_list_apps']
+  assert.deepEqual((await call('getCapabilities')).methods, ['getCapabilities', 'listApps', 'findApps'])
+  await assert.rejects(call('click'), { code: 'phone_permission_changed', message: /重新开启无障碍/ })
+  assert.equal(state.calls.length, 0)
+  state.capabilities = { schemaVersion: 1, tools: TOOLS }
+  assert.ok((await call('getCapabilities')).methods.includes('click'))
+})
+
 test('each turn only advertises and dispatches currently usable methods', async () => {
   const state = { capabilities: { schemaVersion: 1, tools: ['phone_list_apps'] }, calls: [], snapshot: 0, launchOnly: true }
   let token = 'one'

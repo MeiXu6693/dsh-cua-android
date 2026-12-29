@@ -1,5 +1,9 @@
 # Android Use 接口约定
 
+## 会话绑定与断开
+
+工作区路径只参与会话一致性检查，回环 HTTP 请求头不传路径。能力返回 `unavailableReason=accessibility_disconnected` 时，可用的只读工具仍保留。无可用工具或调用已失效的基础操作时，提示用户重新开启无障碍，恢复后重新获取能力。
+
 ## 分工
 
 - [插件入口](../lib/index.js) 取得宿主创建的传输，向现有注册表安装一个 Android 提供方。宿主的 [CUA](https://github.com/deepseek-ai/deepseek-harness/tree/main/packages/computer-use/cua) 负责工具、授权问题、持久化决定、取消和调用者看到的对象接口。

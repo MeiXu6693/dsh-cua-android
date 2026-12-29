@@ -91,13 +91,31 @@ test('rpc sends authenticated signed web headers and validates reply id', async 
     const { headers, raw, parsed } = seen[0]
     assert.equal(headers.authorization, AUTH)
     assert.equal(headers['x-deck-session'], `${WEB_HOST}.session-a`)
-    assert.equal(headers['x-deck-cwd'], '/work/project')
+    assert.equal(headers['x-deck-cwd'], undefined)
     assert.equal(headers['x-deck-tool-scope'], 'automatic')
     assert.equal(headers['x-deck-signature'], createHmac('sha256', AUTH).update(raw).digest('hex'))
     assert.equal(parsed.method, 'phone/capabilities')
     assert.equal(parsed.params && Object.keys(parsed.params).length, 0)
     assert.equal(typeof parsed.id, 'string')
     assert.equal(JSON.stringify(parsed).includes(AUTH), false)
+  } finally {
+    await transport.close()
+    await server.close()
+  }
+})
+
+test('Unicode workspaces stay in the session and never enter HTTP headers', async () => {
+  const cwd = '/workspace/storage/下载/最近的文件 🐳'
+  const local = { ...binding, cwd, agent: { session: { id: binding.sessionId, header: { cwd, origin: 'user' } } } }
+  const server = await startServer(({ req, parsed, res }) => {
+    assert.equal(req.headers['x-deck-cwd'], undefined)
+    assert.equal(req.headers['x-deck-session'], WEB_HOST + '.session-a')
+    reply(res, parsed.id, { schemaVersion: 1, tools: [] })
+  })
+  const transport = createDeckTransport({ url: server.url, authorization: AUTH, webHost: WEB_HOST })
+  try {
+    assert.deepEqual(await transport.rpc('phone/capabilities', {}, local), { schemaVersion: 1, tools: [] })
+    await rejectsWith(transport.rpc('phone/capabilities', {}, { ...local, cwd: '/elsewhere' }), 'INVALID_BINDING')
   } finally {
     await transport.close()
     await server.close()
