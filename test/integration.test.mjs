@@ -190,6 +190,10 @@ async function startFakeDeck(web = false) {
         return true
       }
       switch (name) {
+        case 'hand_to_user':
+          assert.equal(args.observation, undefined)
+          reply(toolResult({ ok: true, outcome: 'complete', inputCount: 0 }))
+          return
         case 'phone_list_apps':
           device.listed += 1
           reply(toolResult({
@@ -632,6 +636,45 @@ test('real upstream installCua provider runs approval, screenshot and input over
   }
 })
 
+
+test('the handback result reuses the host screenshot attachment or tree and the original grant', async () => {
+  const deck = await startFakeDeck()
+  let hostHandle
+  try {
+    hostHandle = await createRealHost({ url: deck.url, authorization: AUTH, webHost: WEB_HOST })
+    const { ctx, agent, approvals } = hostHandle
+    ctx.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    let n = 0
+    const call = async (name, args) => {
+      const batch = await ctx.tools.execute({
+        calls: [{ type: 'tool-call', id: 'return-' + ++n, name, arguments: JSON.stringify(args) }],
+        agent, signal: new AbortController().signal,
+      })
+      const { result } = batch.results[0]
+      assert.equal(result.isError, false, JSON.stringify(result.error))
+      return result
+    }
+    const { appHandle } = (await call('cua', { method: 'getApp', params: { selector: PACKAGE } })).value
+    const [{ windowId }] = (await call('cua', { method: 'listWindows', params: { appHandle } })).value
+    await call('cua', { method: 'getState', params: { appHandle, windowId } })
+    const name = 'mcp__deck_phone__hand_to_user'
+    const args = { reason: 'other', message: 'Choose the demonstration row' }
+    const shot = await call(name, args)
+    const [image] = shot.content.filter(b => b.type === 'image')
+    assert.equal(image.attachment.width, 600)
+    assert.equal(deck.device.screenshots, 1)
+    assert.ok(!JSON.stringify(shot.value).includes('base64'))
+    const tree = await call(name, { ...args, observation: 'tree' })
+    assert.ok(tree.content.some(b => b.type === 'text' && b.text.includes('Mark probe')))
+    assert.equal(deck.device.screenshots, 1)
+    assert.equal(deck.device.launches, 1)
+    assert.equal(approvals.length, 1)
+    assert.ok(!deck.device.calls.some(c => c.name === 'phone_tap'))
+  } finally {
+    if (hostHandle) await hostHandle.ctx.fiber.dispose()
+    await deck.close()
+  }
+})
 
 test('a disabled plugin cannot be enabled with environment variables', async () => {
   let effects = 0

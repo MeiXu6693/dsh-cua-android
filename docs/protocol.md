@@ -38,6 +38,14 @@
 
 支持的方法、输入约束和 Agent 提示分别由 [operations.js](../lib/cua/operations.js)、[input.js](../lib/cua/input.js) 和 [guidance.js](../lib/cua/guidance.js) 定义。设备端的 [PhoneCapabilities](https://github.com/MeiXu6693/dsh-deck/blob/main/core/src/main/kotlin/com/meixu6693/dshdeck/core/harness/PhoneCapabilities.kt) 从实际工具集合生成能力响应。扩展时先核对上游对象接口，再通过[宿主集成](../test/integration.test.mjs)与[对象接口测试](../test/ptc-bridge.test.mjs)覆盖成功、授权失败、取消和不确定结果。
 
+## 接管交还时的观察
+
+`hand_to_user` 仍是唯一接管动作。默认 `observation: "screenshot"`，模型可选 `"tree"`。设备没声明截图能力时改读树。选项只在插件内消费，旧版 App 接收的仍是原接管参数。
+
+DSH 的 `windowRead` 成功回执只为本轮保留应用和窗口句柄。交还成功后，插件经原 Agent 可用的 `cua` 或 `cua_run_code` 读取该窗口，沿用宿主审批、控件校验、图像附件与坐标换算。待处理期间不读取。没有已核验的窗口、授权或工具时只说明缺口。取消、跳过、超时和过期回合不取图。已交还和业务已完成分别判断。
+
+模型在原接管结果看到观察。手动选择的页面可直接用于判断进度，点击控件前仍需有效的最新引用。新一轮没有旧会话的观察。观察本身不启动应用、不改焦点、不重发动作。
+
 ## 错误码与提示
 
 - App 用固定目录描述设备事实。插件只信任设备错误中的受控 `agentMessage`，不把原始 `message`、页面文字或应用名称拼成指令。未知错误保留错误码。重试提示只约束原动作。

@@ -401,3 +401,44 @@ test('completed requests do not retain cancellation listeners on the host signal
   assert.equal(getEventListeners(host.signal, 'abort').length, 0)
   handle.dispose()
 })
+
+test('only a completed handback attaches a freshly confirmed view for this Agent', async () => {
+  const ctx = fakeCtx()
+  const target = { appHandle: 'android-app-' + 'a'.repeat(36), windowId: 'android-window-' + 'b'.repeat(36) }
+  const caps = { methods: ['getState', 'screenshot'], window: target }
+  const calls = []
+  let status = 'skipped'
+  let confirm = true
+  ctx.tools.get = name => name === 'cua_run_code' ? {} : undefined
+  ctx.tools.execute = async ({ calls: [call], agent }) => {
+    assert.equal(agent, binding.agent)
+    calls.push(call)
+    if (confirm) caps.window = { ...target }
+    return { results: [{ result: { content: [{ type: 'image', attachment: { width: 99 } }] } }] }
+  }
+  const { definition } = await registerHandoff(ctx, {
+    session: { current: () => binding, async claim() { return { token: 't' } } },
+    transport: { async rpc() { return { isError: false, content: [
+      { type: 'text', text: JSON.stringify({ ok: true, outcome: status }) },
+    ] } } },
+    tool, createToolDefinition, current: () => caps,
+  })
+  const run = async args => {
+    const exec = { agent: binding.agent, callId: 'return', signal: new AbortController().signal }
+    const value = await definition.call(args, exec)
+    return definition.projectContent(exec, { value, content: value.content, isError: false }) ?? value.content
+  }
+  assert.equal(definition.inputSchema.properties.observation.default, 'screenshot')
+  for (status of ['skipped', 'timeout', 'aborted']) assert.equal((await run({})).length, 1)
+  assert.equal(calls.length, 0)
+  status = 'complete'
+  const attached = await run({ message: 'private text must never enter a program' })
+  assert.equal(attached.at(-1).attachment.width, 99)
+  assert.equal(calls.length, 1)
+  assert.match(JSON.parse(calls[0].arguments).code, /tools\.cua.*screenshot/)
+  assert.doesNotMatch(calls[0].arguments, /private|launchApp|activate/)
+  confirm = false
+  assert.ok(!(await run({})).some(b => b.type === 'image'))
+  await rejectsWith(run({ observation: 'arbitrary' }), 'INVALID_ARGS')
+  assert.equal(calls.length, 2)
+})
