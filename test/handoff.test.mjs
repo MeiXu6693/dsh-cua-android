@@ -160,6 +160,11 @@ test('handoff discovery uses tools/list with user scope and rejects other tools'
   assert.equal(seen[0].bound.toolScope, 'user')
   assert.equal(ctx.registered[0].name, 'mcp__deck_phone__hand_to_user')
 
+  assert.deepEqual(ctx.registered[0].inputSchema, tool.inputSchema)
+  assert.match(ctx.registered[0].description, /waits for the user to return control/)
+  assert.match(ctx.registered[0].description, /observe the current screen first/)
+  assert.doesNotMatch(ctx.registered[0].description, /call ask_user/)
+
   const empty = fakeCtx()
   await rejectsWith(registerHandoff(empty, {
     transport: {

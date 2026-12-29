@@ -13,7 +13,7 @@
 - [插件入口](../lib/index.js) 取得宿主创建的传输，向现有注册表安装一个 Android 提供方。宿主的 [CUA](https://github.com/deepseek-ai/deepseek-harness/tree/main/packages/computer-use/cua) 负责工具、授权问题、持久化决定、取消和调用者看到的对象接口。
 - [会话管理](../lib/session.js) 只允许当前交互回合。子代理、后台触发、过期会话和其他宿主不能借用该授权。并发申请复用同一回合，结束时取消未完成调用并释放设备。
 - [通道](../lib/cua/channel.js) 收发上游协议帧。[调度](../lib/cua/operations.js) 在首次调用前协商设备能力，把签名应用身份、回合与观察关联起来。[传输](../lib/transport.js) 限制回环地址、RPC 和工具，对内部元数据签名。凭据、用户会话与设备地址不要写入日志。
-- Android 在实际观察和输入前再次验证设备权限、目标和控制权。首次协商确认设备支持[人工交接](../lib/handoff.js)后，DSH 通过 `tools.include` 在下一步向同一 Agent 提供 `hand_to_user`。撤权、换轮或切换设备都会重新判断，原调用的取消和等待语义保持不变。应用审批由 DSH 管理。
+- Android 在实际观察和输入前再次验证设备权限、目标和控制权。首次协商确认设备支持[人工交接](../lib/handoff.js)后，DSH 通过 `tools.include` 在下一步向同一 Agent 提供 `hand_to_user`。撤权、换轮或切换设备都会重新判断，原调用的取消和等待语义保持不变。应用审批由 DSH 管理。决策和补充文字沿用 DSH 问答。需要用户动手时，一次接管调用一直等待到交还、取消或超时。交还后先观察当前画面，不另问一次是否完成。
 
 ## 一次操作
 
