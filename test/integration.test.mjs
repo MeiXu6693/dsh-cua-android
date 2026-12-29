@@ -505,6 +505,8 @@ test('real upstream installCua provider runs approval, screenshot and input over
     assert.equal(caps.coordinateSpace, 'screenshot-pixels')
     assert.ok(caps.methods.includes('getApp'))
     assert.ok(caps.methods.includes('pressKey'))
+    assert.deepEqual(caps.keyboard, ['window'])
+    assert.equal(caps.permissions.accessibility, true)
     assert.ok(!caps.methods.includes('typeText'))
     assert.ok(!caps.methods.includes('drag'))
 

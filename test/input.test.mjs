@@ -165,13 +165,30 @@ test('setValue writes whole field or clears empty string', () => {
   }, frame), 'INVALID_INPUT')
 })
 
-test('pressKey only supports Back without modifiers', () => {
+test('typeText inserts without a reference and cannot replace or clear a field', () => {
+  assert.deepEqual(mapInput('typeText', { windowId: 'win-1', text: ' 写入📝' }, frame), {
+    name: 'phone_type_text', arguments: { text: ' 写入📝' },
+  })
+  for (const params of [{ text: '' }, { text: 'x'.repeat(10001) }, { elementId: 'el1', text: 'x' }]) {
+    rejectsWith(() => mapInput('typeText', params, frame), 'INVALID_INPUT')
+  }
+  rejectsWith(() => mapInput('typeText', { windowId: 'other', text: 'hello' }, frame), 'WINDOW_MISMATCH')
+})
+
+test('pressKey maps only window navigation and editing keys without modifiers', () => {
   assert.deepEqual(mapInput('pressKey', { windowId: 'win-1', key: 'Back' }, frame), {
     name: 'phone_back', arguments: {},
   })
+  for (const [key, code] of Object.entries({
+    Enter: 'ENTER', Backspace: 'DEL', Delete: 'FORWARD_DEL', ArrowLeft: 'DPAD_LEFT', PageDown: 'PAGE_DOWN',
+  })) {
+    assert.deepEqual(mapInput('pressKey', { key }, frame), {
+      name: 'phone_press_key', arguments: { key: 'KEYCODE_' + code },
+    })
+  }
   for (const extra of [
-    { key: 'Back', modifiers: ['ctrl'] }, { key: 'Enter' }, { key: 'Escape' },
-    { key: 'Home' },
+    { key: 'Back', modifiers: ['ctrl'] }, { key: 'Enter', modifiers: ['alt'] }, { key: '66' },
+    { key: 'Home' }, { key: 'Power' }, { key: 'toString' }, { key: '__proto__' },
   ]) {
     assert.throws(() => mapInput('pressKey', { windowId: 'win-1', ...extra }, frame))
   }
@@ -184,9 +201,9 @@ test('pressKey only supports Back without modifiers', () => {
 })
 
 test('unsupported operations never become taps or commands', () => {
-  const supported = new Set(['click', 'scroll', 'setValue', 'pressKey'])
+  const supported = new Set(['click', 'scroll', 'setValue', 'typeText', 'pressKey'])
   for (const method of [
-    'typeText', 'paste', 'drag', 'mouseMove', 'toggleMouse', 'sendKeyEvent', 'selectText',
+    'paste', 'drag', 'mouseMove', 'toggleMouse', 'sendKeyEvent', 'selectText',
     'invoke', 'performAction', 'phone_system_command', 'phone_tap', 'system', '',
   ]) {
     if (supported.has(method)) continue

@@ -53,6 +53,7 @@ function createTransport(state) {
         ] } }
       }
       if (name === 'phone_launch_app') {
+        if (state.launchOnly) return { content: { ok: true, dispatched: true, windowConfirmed: false } }
         return { content: { ok: true, currentApp: PACKAGE, dispatched: true }, androidUse: metadata() }
       }
       if (name === 'phone_list_elements') {
@@ -75,7 +76,7 @@ function createTransport(state) {
         }
       }
       if (name === 'phone_tap') return { content: state.tapReply ?? { ok: true, dispatched: true }, androidUse: metadata() }
-      if (name === 'phone_type_text' || name === 'phone_clear_text' || name === 'phone_back') {
+      if (['phone_type_text', 'phone_clear_text', 'phone_back', 'phone_press_key'].includes(name)) {
         return { content: { ok: true, dispatched: true }, androidUse: metadata() }
       }
       throw new Error(`unexpected tool ${name}`)
@@ -99,14 +100,57 @@ async function setup(options = {}) {
   return { state, dispatch, binding, app, windowId: windows[0].windowId }
 }
 
-test('capabilities missing required tools are rejected before any device tool call', async () => {
-  const state = { capabilities: { schemaVersion: 1, tools: TOOLS.filter(tool => tool !== 'phone_tap') }, calls: [] }
-  const dispatch = createDispatcher({ transport: createTransport(state), session: { async claim() { return { token: 'turn-1' } } } })
-  await assert.rejects(
-    dispatch({ agent: {} }, { method: 'getApp', params: { selector: PACKAGE } }),
-    error => error.code === 'ANDROID_USE_UNSUPPORTED' && /required Android Use tools/.test(error.message),
-  )
-  assert.deepEqual(state.calls, [])
+test('each turn only advertises and dispatches currently usable methods', async () => {
+  const state = { capabilities: { schemaVersion: 1, tools: ['phone_list_apps'] }, calls: [], snapshot: 0, launchOnly: true }
+  let token = 'one'
+  const dispatch = createDispatcher({ transport: createTransport(state), session: { async claim() { return { token } } } })
+  const binding = { agent: {} }
+  const call = (method, params) => dispatch(binding, { method, params })
+  assert.deepEqual((await call('getCapabilities')).methods, ['getCapabilities', 'listApps', 'findApps'])
+  await assert.rejects(call('getApp', { selector: PACKAGE }), { code: 'UNSUPPORTED_METHOD' })
+  assert.equal(state.calls.length, 0)
+  token = 'two'
+  state.capabilities.tools.push('phone_launch_app')
+  const app = await call('getApp', { selector: PACKAGE })
+  const receipt = await call('launchApp', app)
+  assert.equal(receipt.running, false)
+  assert.equal(receipt.dispatched, true)
+  await assert.rejects(call('launchApp', app), { code: 'NEEDS_OBSERVATION' })
+  await assert.rejects(call('listWindows', app), { code: 'UNSUPPORTED_METHOD' })
+  assert.deepEqual(state.calls.map(c => c.name), ['phone_list_apps', 'phone_launch_app'])
+  token = 'three'
+  state.capabilities.tools.push('phone_list_elements')
+  const caps = await call('getCapabilities')
+  assert.deepEqual(caps.permissions, { accessibility: true, screenRecording: false })
+  assert.ok((await call('getState', app)).tree.includes('Check in'))
+  for (const method of ['screenshot', 'click', 'setValue', 'typeText', 'scroll', 'pressKey']) {
+    assert.equal(caps.methods.includes(method), false)
+    await assert.rejects(call(method, app), { code: 'UNSUPPORTED_METHOD' })
+  }
+  assert.equal(state.calls.length, 3)
+})
+
+test('focused insertion and additional keys require explicit device support', async () => {
+  const state = { capabilities: { schemaVersion: 1, tools: [...TOOLS] }, calls: [], snapshot: 0 }
+  let token = 'old'
+  const dispatch = createDispatcher({ transport: createTransport(state), session: { async claim() { return { token } } } })
+  const binding = { agent: {} }
+  const call = (method, params) => dispatch(binding, { method, params })
+  const app = await call('getApp', { selector: PACKAGE })
+  await call('getState', app)
+  await assert.rejects(call('typeText', { ...app, text: 'x' }), { code: 'UNSUPPORTED_METHOD' })
+  await assert.rejects(call('pressKey', { ...app, key: 'Enter' }), { code: 'UNSUPPORTED_INPUT' })
+  assert.equal(state.calls.length, 2)
+  token = 'new'
+  state.capabilities.focusedTextInsertion = true
+  state.capabilities.tools.push('phone_press_key')
+  await call('getState', app)
+  await call('typeText', { ...app, text: 'x' })
+  assert.deepEqual(state.calls.at(-1).args, { text: 'x' })
+  await assert.rejects(call('pressKey', { ...app, key: 'Enter' }), { code: 'NEEDS_OBSERVATION' })
+  await call('getState', app)
+  await call('pressKey', { ...app, key: 'Enter' })
+  assert.deepEqual(state.calls.at(-1).args, { key: 'KEYCODE_ENTER' })
 })
 
 test('observation passes stable refs through and tolerates dynamic reads', async () => {
