@@ -41,6 +41,11 @@ function createTransport(state) {
     },
     async call(name, args, binding) {
       state.calls.push({ name, args, binding })
+      if (state.interruptNext === name) {
+        state.interruptNext = null
+        if (state.interruptRpc) throw Object.assign(new Error('handback'), { code: 'manual_control_changed' })
+        return { content: { ok: false, error: 'manual_control_changed' } }
+      }
       if (state.fail && state.failName === name) {
         return { content: {
           ok: false, error: state.fail,
@@ -698,4 +703,68 @@ test('incomplete claims and unsupported capabilities stop before device calls', 
     await assert.rejects(dispatch({ agent: {} }, { method: 'listApps' }), { code })
     assert.deepEqual(state.calls, [])
   }
+})
+
+test('handback refreshes only the requested read once with the same app and display', async () => {
+  const small = { displayWidth: 2, displayHeight: 2, bounds: { x: 0, y: 0, width: 2, height: 2 } }
+  for (const method of ['getState', 'listWindows', 'screenshot', 'activate']) {
+    const { state, dispatch, binding, app, windowId } = await setup({ meta: metadata(small) })
+    const params = { appHandle: app.appHandle, windowId }
+    const previous = await dispatch(binding, { method: 'getState', params })
+    const name = method === 'screenshot' ? 'phone_observe' : 'phone_list_elements'
+    state.interruptNext = name
+    state.interruptRpc = method === 'screenshot' || method === 'listWindows'
+    const start = state.calls.length
+    await dispatch(binding, { method, params })
+    const calls = state.calls.slice(start)
+    assert.deepEqual(calls.map(c => c.name), [name, name])
+    assert.equal(calls[0].binding.cuaApplicationId, 'a'.repeat(64))
+    assert.deepEqual(calls[1].binding, calls[0].binding)
+    if (method === 'screenshot') assert.equal(calls[1].binding.captureOnly, true)
+    await assert.rejects(dispatch(binding, { method: 'click',
+      params: { ...params, elementId: '@e51', snapshotId: previous.snapshotId } }))
+    assert.ok(!state.calls.some(c => c.name === 'phone_tap'))
+  }
+})
+
+test('two handbacks do not loop and an interrupted input is never sent twice', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  const params = { appHandle: app.appHandle, windowId }
+  state.failName = 'phone_list_elements'
+  state.fail = 'manual_control_changed'
+  const start = state.calls.length
+  await assert.rejects(dispatch(binding, { method: 'getState', params }), { code: state.fail })
+  assert.equal(state.calls.length, start + 2)
+  state.fail = null
+  const { snapshotId } = await dispatch(binding, { method: 'getState', params })
+  state.interruptNext = 'phone_tap'
+  const tap = () => dispatch(binding, { method: 'click', params: { ...params, elementId: '@e51', snapshotId } })
+  await assert.rejects(tap(), { code: 'manual_control_changed' })
+  await assert.rejects(tap(), { code: 'NEEDS_OBSERVATION' })
+  state.failName = 'phone_list_elements'
+  state.fail = 'phone_target_changed'
+  await assert.rejects(dispatch(binding, { method: 'listWindows', params }), /Do not relaunch/)
+  await assert.rejects(dispatch(binding, { method: 'launchApp', params }), { code: 'NEEDS_OBSERVATION' })
+  assert.equal(state.calls.filter(c => c.name === 'phone_tap').length, 1)
+  assert.equal(state.calls.filter(c => c.name === 'phone_launch_app').length, 1)
+})
+
+test('a retired window after handback points to fresh host selection without background claims', async () => {
+  const { state, dispatch, binding, app, windowId } = await setup()
+  const params = { appHandle: app.appHandle, windowId }
+  state.interruptNext = 'phone_list_elements'
+  state.failName = 'phone_list_elements'
+  state.fail = 'phone_target_changed'
+  state.agentMessage = 'The authorized app is no longer foreground. Stop and report.'
+  await assert.rejects(dispatch(binding, { method: 'getState', params }), error => {
+    assert.equal(error.code, state.fail)
+    assert.ok(error.message.includes('android:0:' + PACKAGE))
+    assert.match(error.message, /getApp/)
+    assert.doesNotMatch(error.message, /foreground|stop and report/i)
+    return true
+  })
+  await assert.rejects(dispatch(binding, { method: 'listWindows', params }), { code: 'UNKNOWN_APP' })
+  const fresh = await dispatch(binding, { method: 'getApp', params: { selector: 'android:0:' + PACKAGE } })
+  assert.notEqual(fresh.appHandle, app.appHandle)
+  assert.equal(state.calls.filter(c => c.name === 'phone_launch_app').length, 1)
 })

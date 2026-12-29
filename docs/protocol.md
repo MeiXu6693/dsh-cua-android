@@ -40,7 +40,8 @@
 
 ## 错误码与提示
 
-- Deck App 是电话工具错误的唯一来源：错误信封包含 `error`、`agentMessage`、`executed`、`retry`、`handoff` 等字段；`agentMessage` 由 App 的固定错误目录生成，是给模型的唯一可信文案。
-- 插件只转发 `agentMessage`，绝不把工具结果里的原始 `message`、页面文字或其他任意文本透传给模型；未知错误码或旧 App 没有 `agentMessage` 时保留错误码并用通用说明。
+- App 用固定目录描述设备事实。插件只信任设备错误中的受控 `agentMessage`，不把原始 `message`、页面文字或应用名称拼成指令。未知错误保留错误码。重试提示只约束原动作。
+- 本机和远程共用同一派发器。交还使旧观察失效。只有收到 `manual_control_changed` 的窗口查询、读树和截图，才可在同一回合、同一授权和原屏幕上补读一次。取消、换回合或其他错误不触发补读。启动、输入和交接都不重放。
+- 设备的 `phone_target_changed` 与插件的 `TARGET_MISMATCH` 都不能证明应用离开前台。插件在移除旧句柄时，告知调用者用原用户和包名的精确 ID 重新选择一次，由 DSH 复核授权和是否需要打开。仍有未核实操作时保留原保护，只核实结果。
 - 插件自身产生的协议/观察错误（如 `STALE_SNAPSHOT`、`NEEDS_OBSERVATION`）仍由插件生成说明；上游 host 负责应用访问和系统输入审批。
 - 能力响应的 `errorCatalogVersion` 对应 App 错误目录版本。

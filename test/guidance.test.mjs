@@ -43,5 +43,7 @@ test('raw guidance is scoped to the declared methods, with the same Android safe
     assert.match(text, /do not replay/i)
     assert.match(text, /denied.*stop/i)
     assert.match(text, /ref_expired/)
+    assert.match(text, /navigate back to the requested page/)
+    assert.doesNotMatch(text, /stop[^.]*changed target|stop if a required method is missing/i)
   }
 })
