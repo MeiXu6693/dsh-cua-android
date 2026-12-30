@@ -54,6 +54,18 @@
           "phoneBridge",
           "clientAssets"
         ]
+      },
+      "0.4.0-rc.2": {
+        "requires": [
+          "phoneBridge",
+          "clientAssets"
+        ]
+      },
+      "0.4.1-alpha.1": {
+        "requires": [
+          "phoneBridge",
+          "clientAssets"
+        ]
       }
     }
   },
@@ -64,7 +76,9 @@
     "0.4.0-alpha.1": "externalAlpha",
     "0.4.0-alpha.2": "externalAlpha2",
     "0.4.0-alpha.3": "externalAlpha3",
-    "0.4.0-rc.1": "externalAlpha3"
+    "0.4.0-rc.1": "externalAlpha3",
+    "0.4.0-rc.2": "externalAlpha3",
+    "0.4.1-alpha.1": "external041Alpha1"
   },
   "patches": {
     "external": {
@@ -152,6 +166,17 @@
       "client": {
         "before": "319e6b89d85fe47aa82fb183e9ed7bcacd0b4ba2d635fa21a0b8154dc48b2f00",
         "after": "211540423b4a241e01ea652710282bf57d604d2b314d03fd53c662279c0ebe87"
+      }
+    },
+    "external041Alpha1": {
+      "editsFrom": "external",
+      "index": {
+        "before": "cfd9f4c6d94527aef5867da3c09e9ccd1f709bc602941c948e06d835f5e454ea",
+        "after": "898a916fdd76472181e6459eff882c94a70d7afe5f064ffba70bd02c1b1ca4ea"
+      },
+      "client": {
+        "before": "3a43e3247397edd03086cdd5009e027bdc264684b8e2c0a99bc06131009ebf2c",
+        "after": "ed79bdfe31859f67136e375e48199ac31d6eac7072ee2587d334de4c4494e030"
       }
     }
   }
