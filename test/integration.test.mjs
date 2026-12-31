@@ -11,6 +11,7 @@ const host = (specifier) => import(specifier)
 const WEB_HOST = '0123456789abcdef0123456789abcdef'
 const AUTH = 'test-only-deck-auth-secret'
 const PACKAGE = 'com.example.probe'
+const OTHER = 'com.example.other'
 const APP_USER = 2
 const WINDOW = 'win-1'
 const DISPLAY = {
@@ -181,7 +182,17 @@ async function startFakeDeck(web = false) {
       const args = params.arguments || {}
       assert.equal(args.cuaApplicationId, undefined)
       if (name === 'phone_list_apps') assert.equal(meta.cuaApplicationId, undefined)
-      else if (name.startsWith('phone_')) assert.equal(meta.cuaApplicationId, 'a'.repeat(64))
+      else if (name.startsWith('phone_')) {
+        // Just like Deck, bind a launch to its requested identity and a
+        // subsequent observation/input to the device's current target.
+        const target = name === 'phone_launch_app' ? args.package : device.package
+        const expectedId = (target === OTHER ? 'e' : 'a').repeat(64)
+        if (device.multi && meta.cuaApplicationId !== expectedId) {
+          reply(toolResult({ ok: false, error: 'phone_permission_changed' }))
+          return
+        }
+        assert.equal(meta.cuaApplicationId, expectedId)
+      }
       device.calls.push({ name, args: { ...args }, expected: meta.androidUse, currentTurn: meta.turnToken === device.claimToken })
       if (meta.androidUse !== undefined && !expectedEquals(meta.androidUse, metadata(device))) {
         reply(toolResult({ ok: false, error: 'android_use_mismatch' }))
@@ -205,17 +216,22 @@ async function startFakeDeck(web = false) {
             ok: true,
             apps: [
               { package: PACKAGE, label: 'Probe', user: APP_USER, cuaIdentity: { id: 'a'.repeat(64), persistable: true } },
-              { package: 'com.example.other', label: 'Other', cuaIdentity: { id: 'e'.repeat(64), persistable: false } },
+              { package: OTHER, label: 'Other', cuaIdentity: { id: 'e'.repeat(64), persistable: false } },
             ],
           }))
           return
         case 'phone_launch_app': {
-          assert.equal(args.package, PACKAGE)
-          assert.equal(args.user, APP_USER)
+          if (device.multi && args.package === OTHER) assert.equal(args.user, undefined)
+          else {
+            assert.equal(args.package, PACKAGE)
+            assert.equal(args.user, APP_USER)
+          }
+          device.package = args.package
+          device.user = args.user ?? 0
           device.launches += 1
           device.launched = true
           device.snapshot = 0
-          reply(toolResult({ ok: true, currentApp: PACKAGE, dispatched: true }, {
+          reply(toolResult({ ok: true, currentApp: device.package, dispatched: true }, {
             androidUse: metadata(device),
           }))
           return
@@ -227,14 +243,14 @@ async function startFakeDeck(web = false) {
           }
           if (!requireExpected()) return
           if (meta.windowOnly) {
-            reply(toolResult({ ok: true, currentApp: PACKAGE }, { androidUse: metadata(device) }))
+            reply(toolResult({ ok: true, currentApp: device.package }, { androidUse: metadata(device) }))
             return
           }
           device.observations += 1
           device.snapshot += 1
           reply(toolResult({
             ok: true,
-            currentApp: PACKAGE,
+            currentApp: device.package,
             snapshotId: `snap-${device.snapshot}`,
             screenChangedDuringRead: false,
             viewport: { width: device.displayWidth, height: device.displayHeight },
@@ -276,7 +292,7 @@ async function startFakeDeck(web = false) {
           if (args.ref !== undefined) {
             assert.equal(args.snapshotId, `snap-${device.snapshot}`)
           }
-          reply(toolResult({ ok: true, dispatched: true, currentApp: PACKAGE }, {
+          reply(toolResult({ ok: true, dispatched: true, currentApp: device.package }, {
             androidUse: metadata(device),
           }))
           return
@@ -647,6 +663,43 @@ test('real upstream installCua provider runs approval, screenshot and input over
   }
 })
 
+
+test('real host selects A → B → A with independent grants and fresh Android windows', async t => {
+  const deck = await startFakeDeck()
+  deck.device.multi = true
+  t.after(() => deck.close())
+  const { ctx, agent, approvals } = await createRealHost({ url: deck.url, authorization: AUTH, webHost: WEB_HOST })
+  t.after(() => ctx.fiber.dispose())
+  ctx.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  let id = 0
+  async function call(method, params) {
+    const batch = await ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: 'switch-' + ++id, name: 'cua', arguments: JSON.stringify({ method, params }) }],
+      signal: new AbortController().signal, agent,
+    })
+    const result = batch.results[0].result
+    assert.equal(result.isError, false, JSON.stringify(result.error))
+    return result.value
+  }
+  const first = 'android:' + APP_USER + ':' + PACKAGE
+  const handles = new Set()
+  for (const selector of [first, 'android:0:' + OTHER, first]) {
+    const { appHandle } = await call('getApp', { selector })
+    handles.add(appHandle)
+    const [{ windowId }] = await call('listWindows', { appHandle })
+    const state = await call('getState', { appHandle, windowId })
+    assert.equal(state.appHandle, appHandle)
+    assert.equal(state.windowId, windowId)
+    assert.equal(deck.device.package, selector.split(':')[2])
+  }
+  assert.equal(handles.size, 3)
+  assert.equal(approvals.length, 2)
+  assert.match(approvals[0].questions[0].question, /Probe/)
+  assert.match(approvals[1].questions[0].question, /Other/)
+  const launches = deck.device.calls.filter(call => call.name === 'phone_launch_app')
+  assert.deepEqual(launches.map(call => call.args.package), [PACKAGE, OTHER, PACKAGE])
+  assert.ok(launches.every(call => call.currentTurn && call.expected === undefined))
+})
 
 test('a queued CUA request launches once or reports the changed screen without executing stale input', async t => {
   const deck = await startFakeDeck()
