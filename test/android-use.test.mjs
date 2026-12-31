@@ -59,7 +59,7 @@ function createTransport(state) {
       }
       if (name === 'phone_launch_app') {
         if (state.launchOnly) return { content: { ok: true, dispatched: true, windowConfirmed: false } }
-        return { content: { ok: true, currentApp: PACKAGE, dispatched: true }, androidUse: metadata() }
+        return { content: { ok: true, currentApp: PACKAGE, dispatched: true }, androidUse: state.launchMeta ?? metadata() }
       }
       if (name === 'phone_list_elements') {
         if (binding.windowOnly) return { content: { ok: true, currentApp: PACKAGE }, androidUse: state.meta ?? metadata() }
@@ -767,4 +767,45 @@ test('a retired window after handback points to fresh host selection without bac
   const fresh = await dispatch(binding, { method: 'getApp', params: { selector: 'android:0:' + PACKAGE } })
   assert.notEqual(fresh.appHandle, app.appHandle)
   assert.equal(state.calls.filter(c => c.name === 'phone_launch_app').length, 1)
+})
+
+test('explicit app selection on the next turn launches on a fresh secondary display', async () => {
+  let token = 'first'
+  const state = { capabilities: { schemaVersion: 1, tools: TOOLS }, calls: [], snapshot: 0 }
+  const binding = { agent: {} }
+  const dispatch = createDispatcher({ transport: createTransport(state), session: { async claim() { return { token } } } })
+  const call = (method, params) => dispatch(binding, { method, params })
+  const select = async () => (await call('getApp', { selector: PACKAGE })).appHandle
+  const old = await select()
+  await call('launchApp', { appHandle: old })
+  assert.equal(await select(), old)
+  token = 'second'
+  state.meta = state.launchMeta = metadata({ displayId: 3, displayInstance: 'display:3:gen:2' })
+  const appHandle = await select()
+  assert.notEqual(appHandle, old)
+  await assert.rejects(call('listWindows', { appHandle: old }), { code: 'UNKNOWN_APP' })
+  assert.equal((await call('launchApp', { appHandle })).running, true)
+  const launches = state.calls.filter(c => c.name === 'phone_launch_app')
+  assert.equal(launches.length, 2)
+  assert.equal(launches[1].binding.androidUse, undefined)
+  assert.equal((await call('listWindows', { appHandle })).length, 1)
+  assert.equal(await select(), appHandle)
+})
+
+test('explicit app selection cannot bypass a pending input from another turn', async () => {
+  let token = 'first'
+  const state = { capabilities: { schemaVersion: 1, tools: TOOLS }, calls: [], snapshot: 0 }
+  const binding = { agent: {} }
+  const dispatch = createDispatcher({ transport: createTransport(state), session: { async claim() { return { token } } } })
+  const call = (method, params) => dispatch(binding, { method, params })
+  const { appHandle } = await call('getApp', { selector: PACKAGE })
+  const [{ windowId }] = await call('listWindows', { appHandle })
+  const { snapshotId } = await call('getState', { appHandle, windowId })
+  state.failName = 'phone_tap'
+  state.fail = 'phone_execution_unconfirmed'
+  await assert.rejects(call('click', { appHandle, windowId, snapshotId, elementId: '@e51' }), { code: state.fail })
+  token = 'second'
+  assert.equal((await call('getApp', { selector: PACKAGE })).appHandle, appHandle)
+  await assert.rejects(call('launchApp', { appHandle }), { code: 'NEEDS_OBSERVATION' })
+  assert.equal(state.calls.filter(c => c.name === 'phone_launch_app').length, 0)
 })
