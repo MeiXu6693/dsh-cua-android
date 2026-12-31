@@ -809,3 +809,56 @@ test('explicit app selection cannot bypass a pending input from another turn', a
   await assert.rejects(call('launchApp', { appHandle }), { code: 'NEEDS_OBSERVATION' })
   assert.equal(state.calls.filter(c => c.name === 'phone_launch_app').length, 0)
 })
+
+test('same-package copy switches renew the old binding only after confirmation and keep uncertain input fenced', async () => {
+  for (const mode of ['confirmed', 'window', 'tree', 'uncertain']) {
+    const state = { capabilities: { schemaVersion: 1, tools: TOOLS }, calls: [], snapshot: 0 }
+    const transport = createTransport(state)
+    const original = transport.call
+    transport.call = async (name, args, binding) => {
+      if (name === 'phone_launch_app') {
+        assert.equal(binding.cuaApplicationId, (args.user === 10 ? 'b' : 'a').repeat(64))
+        state.meta = state.launchMeta = metadata({ user: args.user })
+      }
+      const result = await original(name, args, binding)
+      if (name === 'phone_list_apps') result.content.apps.push({
+        package: PACKAGE, user: 10, label: 'Dynamic', cuaIdentity: { id: 'b'.repeat(64), persistable: true },
+      })
+      return result
+    }
+    const dispatch = createDispatcher({ transport, session: { async claim() { return { token: 'same-turn' } } } })
+    const binding = { agent: {} }
+    const call = (method, params) => dispatch(binding, { method, params })
+    const select = async user => (await call('getApp', { selector: 'android:' + user + ':' + PACKAGE })).appHandle
+    const appHandle = await select(0)
+    await call('launchApp', { appHandle })
+    const { windowId, snapshotId } = await call('getState', { appHandle })
+    const old = { appHandle, windowId, snapshotId, elementId: '@e51' }
+    if (mode === 'uncertain') {
+      state.fail = 'phone_execution_unconfirmed'
+      state.failName = 'phone_tap'
+      await assert.rejects(call('click', old), { code: state.fail })
+    }
+    const copy = await select(10)
+    assert.equal(await select(0), appHandle, 'selection alone is not a switch')
+    state.launchOnly = mode === 'window' || mode === 'tree'
+    await call('launchApp', { appHandle: copy })
+    if (state.launchOnly) {
+      assert.equal(await select(0), appHandle, 'dispatch alone is not a confirmed switch')
+      await call(mode === 'window' ? 'listWindows' : 'getState', { appHandle: copy })
+    }
+    const back = await select(0)
+    if (mode === 'uncertain') {
+      assert.equal(back, appHandle)
+      await assert.rejects(call('launchApp', { appHandle: back }), { code: 'NEEDS_OBSERVATION' })
+    } else {
+      assert.notEqual(back, appHandle)
+      await assert.rejects(call('click', old), { code: 'UNKNOWN_APP' })
+      state.launchOnly = false
+      await call('launchApp', { appHandle: back })
+      assert.equal(state.calls.at(-1).binding.androidUse, undefined)
+      await assert.rejects(call('click', { ...old, appHandle: back }), { code: 'NEEDS_OBSERVATION' })
+    }
+    assert.equal(state.calls.filter(c => c.name === 'phone_tap').length, mode === 'uncertain' ? 1 : 0)
+  }
+})
