@@ -152,6 +152,11 @@ async function startFakeDeck(web = false) {
         return
       }
       if (body.method === 'deck/claimTurn') {
+        if (device.busy) {
+          device.busy = false
+          reply(toolResult({ ok: false, error: 'phone_in_use_by_other_session', executed: false }))
+          return
+        }
         device.claimToken = params.token
         device.claimed = true
         reply({})
@@ -636,6 +641,47 @@ test('real upstream installCua provider runs approval, screenshot and input over
   }
 })
 
+
+test('a queued CUA request launches once or reports the changed screen without executing stale input', async t => {
+  const deck = await startFakeDeck()
+  t.after(() => deck.close())
+  const { ctx, agent, approvals } = await createRealHost({
+    url: deck.url, authorization: AUTH, webHost: WEB_HOST, claimTimeoutMs: 200,
+  })
+  t.after(() => ctx.fiber.dispose())
+  let id = 0
+  async function call(method, params = {}) {
+    const { results } = await ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: 'queued-' + ++id, name: 'cua', arguments: JSON.stringify({ method, params }) }],
+      signal: new AbortController().signal, agent,
+    })
+    return results[0].result
+  }
+  function start() {
+    ctx.emit('session/event', agent.session, { type: 'turn/start' })
+    ctx.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    deck.device.busy = true
+  }
+  start()
+  const selected = await call('getApp', { selector: 'Probe' })
+  assert.equal(selected.isError, false, JSON.stringify(selected.error))
+  assert.equal(approvals.length, 1)
+  assert.equal(deck.device.launches, 1)
+  const { appHandle } = selected.value
+  const calls = deck.device.calls.length
+  start()
+  const stale = await call('click', { appHandle, windowId: WINDOW, x: 2, y: 3 })
+  assert.equal(stale.isError, true)
+  assert.match(stale.error.message, /not executed.*released.*current window/)
+  assert.equal(deck.device.calls.length, calls)
+  assert.equal((await call('listApps')).isError, false)
+  start()
+  const caps = await call('getCapabilities')
+  assert.equal(caps.isError, false)
+  assert.match(caps.content.at(-1).text, /Another session.*released/)
+  assert.equal((await call('listApps')).isError, false)
+  ctx.emit('session/event', agent.session, { type: 'turn/end' })
+})
 
 test('the handback result reuses the host screenshot attachment or tree and the original grant', async () => {
   const deck = await startFakeDeck()

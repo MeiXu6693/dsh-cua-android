@@ -68,7 +68,7 @@ async function tick(ms = 5) {
 test('current requires trusted Agent context and isolates concurrent sessions', async () => {
   const bus = eventBus()
   const transport = fakeTransport()
-  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST, deviceScope: id => id })
   assert.equal(manager.current(), undefined)
 
   const a = agentFor('session-a')
@@ -132,6 +132,7 @@ test('same turn shares one claim; concurrent A and B are arbitrated and gated', 
   let claimed = false
   const transport = fakeTransport({
     async rpc(method, params) {
+      if (method === 'deck/releaseTurn') claimed = false
       if (method === 'deck/claimTurn') {
         if (params.token && !claimed) {
           claimed = true
@@ -161,16 +162,124 @@ test('same turn shares one claim; concurrent A and B are arbitrated and gated', 
   assert.equal(first.token, second.token)
   assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 1)
 
-  // A second agent cannot share A's lease and receives the Android refusal.
-  await rejectsWith(manager.claim(bindingB), 'phone_in_use_by_other_session')
-  assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 2)
-  assert.equal(transport.calls.some(call => call.method === 'tools/call'), false)
-
+  const waiting = manager.claim(bindingB, undefined, 'getApp')
+  await tick()
+  assert.equal(transport.calls.length, 1)
   await manager.release(bindingA)
+  assert.notEqual((await waiting).token, first.token)
+  assert.deepEqual(transport.calls.map(call => call.method), ['deck/claimTurn', 'deck/releaseTurn', 'deck/claimTurn'])
   const release = transport.calls.find(call => call.method === 'deck/releaseTurn')
   assert.equal(release.params.token, first.token)
   assert.equal(release.binding.agent, a)
   await manager.dispose()
+})
+
+function interactive(manager, bus, id) {
+  const agent = agentFor(id)
+  bus.emit('session/event', agent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
+  return manager.bindingFor(agent)
+}
+
+test('the queue outlives the RPC deadline, preserves order and skips a cancelled waiter', async t => {
+  const bus = eventBus()
+  const transport = fakeTransport()
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST, claimTimeoutMs: 10 })
+  t.after(() => manager.dispose())
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(id => interactive(manager, bus, id))
+  await manager.claim(a)
+  const waiting = manager.claim(b, undefined, 'click')
+  const cancelled = new AbortController()
+  const middle = manager.claim(c, cancelled.signal, 'getApp')
+  const last = manager.claim(d, undefined, 'getApp')
+  cancelled.abort()
+  await rejectsWith(middle, 'CANCELLED')
+  await tick(30)
+  assert.equal(transport.calls.length, 1)
+  await manager.release(a)
+  await assert.rejects(waiting, { code: 'phone_control_changed', message: /not executed.*released.*current window/ })
+  await manager.claim(b, undefined, 'listWindows')
+  assert.deepEqual(transport.calls.map(call => call.binding.sessionId), ['a', 'a', 'b'])
+  await manager.release(b)
+  await last
+  assert.deepEqual(transport.calls.map(call => call.binding.sessionId), ['a', 'a', 'b', 'b', 'd'])
+})
+
+test('queued programs start after release, keep the implicit probe and discard cancelled turns', async t => {
+  const bus = eventBus()
+  const release = deferred()
+  const transport = fakeTransport({
+    async rpc(method) {
+      if (method === 'deck/releaseTurn') await release.promise
+      return {}
+    },
+  })
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST })
+  t.after(() => { release.resolve(); return manager.dispose() })
+  const [a, b, c] = ['a', 'b', 'c'].map(id => interactive(manager, bus, id))
+  const handler = bus.listeners.get('tools/execute').values().next().value
+  await manager.claim(a)
+  const events = []
+  const program = binding => handler({ agent: binding.agent, name: 'cua_run_code' }, async () => {
+    events.push(binding.sessionId)
+    await manager.claim(binding, undefined, 'getCapabilities')
+    await manager.claim(binding, undefined, 'getApp')
+    await manager.claim(binding, undefined, 'launchApp')
+  })
+  const cancelled = program(b)
+  const waiting = program(c)
+  bus.emit('session/event', b.agent.session, { type: 'turn/end' })
+  await rejectsWith(cancelled, 'CANCELLED')
+  const releasing = manager.release(a)
+  await tick()
+  assert.deepEqual(events, [])
+  release.resolve()
+  await Promise.all([releasing, waiting])
+  assert.deepEqual(events, ['c'])
+  assert.deepEqual(transport.calls.map(call => call.binding.sessionId), ['a', 'a', 'c'])
+})
+
+test('another host holding the device only repeats the claim, never an action', async t => {
+  const bus = eventBus()
+  let count = 0
+  const transport = fakeTransport({
+    rpc(method) {
+      if (method === 'deck/claimTurn' && ++count === 1) {
+        return { isError: true, content: [{ type: 'text', text: JSON.stringify({
+          error: 'phone_in_use_by_other_session', retryable: false, executed: false,
+        }) }] }
+      }
+      return {}
+    },
+  })
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST, claimTimeoutMs: 20 })
+  t.after(() => manager.dispose())
+  const a = interactive(manager, bus, 'a')
+  const claim = await manager.claim(a, undefined, 'getCapabilities')
+  await rejectsWith(manager.claim(a, undefined, 'hand_to_user'), 'phone_control_changed')
+  assert.equal((await manager.claim(a, undefined, 'getApp')).token, claim.token)
+  assert.equal(count, 2)
+  assert.ok(transport.calls.every(call => call.method === 'deck/claimTurn' && call.params.token === claim.token))
+})
+
+test('a shared wait survives one cancellation but not a closed remote connection', async t => {
+  const bus = eventBus()
+  const transport = fakeTransport()
+  const remote = new AbortController()
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST, deviceScope: () => remote })
+  t.after(() => manager.dispose())
+  const a = interactive(manager, bus, 'a')
+  const b = interactive(manager, bus, 'b')
+  await manager.claim(a)
+  const abort = new AbortController()
+  const first = manager.claim(b, abort.signal)
+  const second = manager.claim(b)
+  abort.abort()
+  await rejectsWith(first, 'CANCELLED')
+  assert.equal(manager.signal(b).aborted, false)
+  remote.abort()
+  await rejectsWith(second, 'CLOSED')
+  await manager.release(a)
+  assert.ok(transport.calls.every(call => call.binding.agent === a.agent))
 })
 
 test('turn end cancels and waits for in-flight work before releasing with the exact token', async () => {
@@ -254,7 +363,7 @@ test('claim refusal is shared for the rest of the turn and resets on the next tu
     async rpc(method) {
       if (method === 'deck/claimTurn') {
         if (refuse) {
-          return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'phone_in_use_by_other_session' }) }] }
+          return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'phone_permission_denied' }) }] }
         }
         return { isError: false }
       }
@@ -268,8 +377,8 @@ test('claim refusal is shared for the rest of the turn and resets on the next tu
   let binding
   await handler({ agent: a }, () => { binding = manager.current() })
 
-  await rejectsWith(manager.claim(binding), 'phone_in_use_by_other_session')
-  await rejectsWith(manager.claim(binding), 'phone_in_use_by_other_session')
+  await rejectsWith(manager.claim(binding), 'phone_permission_denied')
+  await rejectsWith(manager.claim(binding), 'phone_permission_denied')
   assert.equal(transport.calls.filter(call => call.method === 'deck/claimTurn').length, 1)
 
   bus.emit('session/event', a.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
@@ -298,7 +407,7 @@ test('claim timeout fails without dispatch and dispose releases every active ses
       return {}
     },
   })
-  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST, claimTimeoutMs: 25 })
+  const manager = createSessionManager(bus, { transport, webHost: WEB_HOST, deviceScope: id => id, claimTimeoutMs: 25 })
   const handler = bus.listeners.get('tools/execute').values().next().value
   const timeoutAgent = agentFor('session-timeout')
   bus.emit('session/event', timeoutAgent.session, { type: 'user/message', data: { source: { kind: 'user' } } })
