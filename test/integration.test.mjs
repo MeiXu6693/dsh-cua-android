@@ -357,6 +357,12 @@ async function createRealHost(config, consent) {
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
   await ctx.plugin(NativeReg)
+  let enabled = true
+  ctx.reflect.provide('cuaEnabled', true, () => enabled)
+  const toggle = value => {
+    enabled = value
+    ctx.reflect.notify(['cuaEnabled'])
+  }
   await ctx.plugin(ComputerUse)
 
   class MemoryAttachments extends Attachment.AttachmentStore {
@@ -466,7 +472,7 @@ async function createRealHost(config, consent) {
     },
   })
   assert.equal(ctx.get('computerUse').providerName, 'dsh-cua')
-  return { ctx, agent, approvals, MemoryAttachments }
+  return { ctx, agent, approvals, MemoryAttachments, toggle }
 }
 
 test('real upstream installCua provider runs approval, screenshot and input over the plugin transport', async () => {
@@ -737,7 +743,7 @@ test('a disabled plugin cannot be enabled with environment variables', async () 
   try {
     // Connection parameters are never read from the environment or plugin
     // config: without the host-managed bridge the provider stays disabled.
-    assert.equal(await apply({ effect() { effects += 1 }, get() { return undefined } }, { enabled: true }), undefined)
+    assert.equal(await apply({ inject() {}, effect() { effects += 1 }, get() { return undefined } }, { enabled: true }), undefined)
     assert.equal(await apply({ effect() { effects += 1 } }, { enabled: false }), undefined)
   } finally {
     for (const [key, value] of Object.entries(previousEnv)) {
@@ -1105,13 +1111,37 @@ test('upstream CUA alone remembers decisions and restores asking without grantin
 test('Cordis owns the registry and no phone connection is opened while its slot is unavailable', async () => {
   for (const registry of [undefined, { providerName: 'already-active' }]) {
     let opened = 0
-    await apply({
+    let start
+    const host = {
+      inject(names, use) {
+        assert.ok(names.includes('cuaEnabled') && names.includes('computerUse'))
+        start = use
+      },
       get(name) {
         if (name === 'computerUse') return registry
         if (name === 'deckPhoneBridge') return { open() { opened++ } }
       },
-    })
+    }
+    apply(host)
+    assert.equal(opened, 0)
+    await start(host)
     assert.equal(opened, 0)
   }
-  assert.ok(inject.includes('computerUse'))
+  assert.deepEqual(inject, ['deckPhoneBridge'])
+})
+
+test('top-level Android provider releases its slot and tools on every CUA switch cycle', async t => {
+  const deck = await startFakeDeck()
+  t.after(() => deck.close())
+  const { ctx, agent, toggle } = await createRealHost({ url: deck.url, authorization: AUTH, webHost: WEB_HOST })
+  t.after(() => ctx.fiber.dispose())
+  const count = () => ctx.tools.getAll(agent).filter(tool => tool.name === 'cua').length
+  for (const on of [false, true, false, true]) {
+    toggle(on)
+    for (let i = 0; i < 100 && (count() !== Number(on) || Boolean(ctx.computerUse.providerName) !== on); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(ctx.computerUse.providerName, on ? 'dsh-cua' : undefined)
+    assert.equal(count(), Number(on))
+  }
 })

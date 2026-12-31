@@ -12,7 +12,7 @@ Deck 通过 Android Use 组合包安装提供方。启用组合包和宿主的�
 
 ## 接入与开发
 
-安装宿主的 `computerUse`、`cuaEnabled` 以及 Deck 提供的 `deckPhoneBridge` 服务。入口通过官方 `installCua` 注册。同一宿主已经有提供方时会保留它。`enabled: false` 禁用本插件。默认使用上游预设，`cua` 配置交给上游 `CuaConfig` 校验。手机端点和凭据由宿主在启动时传入，不能在插件配置或环境变量中填写。
+顶层组件依赖 Deck 提供的 `deckPhoneBridge`。宿主开启自动电脑操作并提供 `cuaEnabled` 和 `computerUse` 后，组件才建立传输并注册工具。关闭后释放传输、控制权及提供方注册。入口通过官方 `installCua` 注册。同一宿主已经有提供方时会保留它。`enabled: false` 禁用本插件。默认使用上游预设，`cua` 配置交给上游 `CuaConfig` 校验。手机端点和凭据由宿主在启动时传入，不能在插件配置或环境变量中填写。
 
 ```sh
 npm ci --ignore-scripts
