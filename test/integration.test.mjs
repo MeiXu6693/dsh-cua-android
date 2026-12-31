@@ -728,31 +728,26 @@ test('the handback result reuses the host screenshot attachment or tree and the 
   }
 })
 
-test('a disabled plugin cannot be enabled with environment variables', async () => {
-  let effects = 0
-  const previousEnv = {
-    DECK_WEB_PHONE_BINDING: process.env.DECK_WEB_PHONE_BINDING,
-    DECK_PHONE_MCP_URL: process.env.DECK_PHONE_MCP_URL,
-    DECK_PHONE_MCP_AUTH: process.env.DECK_PHONE_MCP_AUTH,
-    DECK_WEB_HOST_ID: process.env.DECK_WEB_HOST_ID,
+test('Android requires an enabled provider and a host-managed phone bridge', async () => {
+  let start
+  const registry = {}
+  const requested = []
+  const host = {
+    inject(names, use) { start = use },
+    get(name) {
+      requested.push(name)
+      if (name === 'computerUse') return registry
+    },
+    effect() { assert.fail('no provider resources without the host bridge') },
   }
-  process.env.DECK_WEB_PHONE_BINDING = '1'
-  process.env.DECK_PHONE_MCP_URL = 'http://127.0.0.1:1/mcp'
-  process.env.DECK_PHONE_MCP_AUTH = 'Bearer test-only-env-secret'
-  process.env.DECK_WEB_HOST_ID = WEB_HOST
-  try {
-    // Connection parameters are never read from the environment or plugin
-    // config: without the host-managed bridge the provider stays disabled.
-    assert.equal(await apply({ inject() {}, effect() { effects += 1 }, get() { return undefined } }, { enabled: true }), undefined)
-    assert.equal(await apply({ effect() { effects += 1 } }, { enabled: false }), undefined)
-  } finally {
-    for (const [key, value] of Object.entries(previousEnv)) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
-  }
-  assert.equal(effects, 0)
+  apply(host, { enabled: false })
+  assert.equal(start, undefined)
+  assert.deepEqual(requested, [])
 
+  apply(host, { enabled: true })
+  await start(host)
+  assert.deepEqual(requested, ['computerUse', 'deckPhoneBridge'])
+  assert.equal(registry.providerName, undefined)
 })
 
 test('the real upstream preset defaults to ptc and only explicit raw mode warns', async () => {
